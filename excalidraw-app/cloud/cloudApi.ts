@@ -254,3 +254,24 @@ export async function saveToGoogleDrive(
 export async function disconnectGoogleDrive(): Promise<void> {
   await apiJson<{ ok: boolean }>("/api/drive/disconnect", { method: "POST" });
 }
+
+export interface DriveFileMeta {
+  id: string;
+  name: string;
+  modifiedTime?: string;
+  size?: string;
+  webViewLink?: string;
+}
+
+export async function listGoogleDriveFiles(): Promise<DriveFileMeta[]> {
+  const res = await apiJson<{ files: DriveFileMeta[] }>("/api/drive/files");
+  return res.files;
+}
+
+export async function readGoogleDriveFile(
+  fileId: string,
+): Promise<{ id: string; name: string; content: string }> {
+  return apiJson<{ id: string; name: string; content: string }>(
+    `/api/drive/files/${encodeURIComponent(fileId)}`,
+  );
+}

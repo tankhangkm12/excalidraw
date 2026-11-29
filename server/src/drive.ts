@@ -149,3 +149,71 @@ export async function saveFileToGoogleDrive(
       `https://drive.google.com/file/d/${uploaded.id}/view`,
   };
 }
+
+export interface DriveFileMeta {
+  id: string;
+  name: string;
+  modifiedTime?: string;
+  size?: string;
+  webViewLink?: string;
+}
+
+export async function listGoogleDriveFiles(
+  accessToken: string,
+): Promise<DriveFileMeta[]> {
+  const q = encodeURIComponent(
+    "trashed=false and (name contains '.excalidraw' or mimeType='application/vnd.excalidraw+json')",
+  );
+  const resp = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime,size,webViewLink)&orderBy=modifiedTime desc&pageSize=50`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    },
+  );
+  if (!resp.ok) {
+    const errText = await resp.text();
+    const err = new Error(
+      `Google Drive list failed (${resp.status}): ${errText}`,
+    ) as Error & { status?: number };
+    err.status = resp.status;
+    throw err;
+  }
+  const data = (await resp.json()) as { files?: DriveFileMeta[] };
+  return data.files ?? [];
+}
+
+export async function readGoogleDriveFile(
+  accessToken: string,
+  fileId: string,
+): Promise<{ id: string; name: string; content: string }> {
+  const metaResp = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    },
+  );
+  if (!metaResp.ok) {
+    const err = new Error(
+      `Google Drive file metadata failed (${metaResp.status})`,
+    ) as Error & { status?: number };
+    err.status = metaResp.status;
+    throw err;
+  }
+  const meta = (await metaResp.json()) as { id: string; name: string };
+
+  const mediaResp = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    },
+  );
+  if (!mediaResp.ok) {
+    const err = new Error(
+      `Google Drive file download failed (${mediaResp.status})`,
+    ) as Error & { status?: number };
+    err.status = mediaResp.status;
+    throw err;
+  }
+  const content = await mediaResp.text();
+  return { id: meta.id, name: meta.name, content };
+}

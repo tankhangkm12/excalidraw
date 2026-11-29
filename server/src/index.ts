@@ -17,6 +17,8 @@ import {
 import { loadConfig } from "./config.js";
 import {
   ensureValidDriveAccessToken,
+  listGoogleDriveFiles,
+  readGoogleDriveFile,
   saveFileToGoogleDrive,
 } from "./drive.js";
 import { createUserMcpServer } from "./mcp.js";
@@ -390,6 +392,79 @@ async function main() {
     async (req: AuthenticatedRequest, res) => {
       await storage.deleteDriveToken(req.user!.id).catch(() => {});
       res.json({ ok: true });
+    },
+  );
+
+  app.get(
+    "/api/drive/files",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const accessToken = await ensureValidDriveAccessToken(
+          config,
+          storage,
+          req.user!.id,
+        );
+        if (!accessToken) {
+          res.status(403).json({
+            needsDriveAuth: true,
+            error: "Google Drive is not connected yet.",
+          });
+          return;
+        }
+        const files = await listGoogleDriveFiles(accessToken);
+        res.json({ files });
+      } catch (err: any) {
+        if (err?.status === 401 || err?.status === 403) {
+          await storage.deleteDriveToken(req.user!.id).catch(() => {});
+          res.status(403).json({
+            needsDriveAuth: true,
+            error: "Google Drive authorization expired. Please reconnect.",
+          });
+          return;
+        }
+        console.error("GET /api/drive/files error:", err);
+        res.status(500).json({ error: "Failed to list Google Drive files" });
+      }
+    },
+  );
+
+  app.get(
+    "/api/drive/files/:fileId",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const fileId = sanitizeId(String(req.params.fileId ?? ""));
+        if (!fileId) {
+          res.status(400).json({ error: "Invalid Drive file ID" });
+          return;
+        }
+        const accessToken = await ensureValidDriveAccessToken(
+          config,
+          storage,
+          req.user!.id,
+        );
+        if (!accessToken) {
+          res.status(403).json({
+            needsDriveAuth: true,
+            error: "Google Drive is not connected yet.",
+          });
+          return;
+        }
+        const file = await readGoogleDriveFile(accessToken, fileId);
+        res.json(file);
+      } catch (err: any) {
+        if (err?.status === 401 || err?.status === 403) {
+          await storage.deleteDriveToken(req.user!.id).catch(() => {});
+          res.status(403).json({
+            needsDriveAuth: true,
+            error: "Google Drive authorization expired. Please reconnect.",
+          });
+          return;
+        }
+        console.error("GET /api/drive/files/:fileId error:", err);
+        res.status(500).json({ error: "Failed to load Google Drive file" });
+      }
     },
   );
 

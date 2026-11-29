@@ -20,6 +20,8 @@ export interface CloudWorkspaceBarProps {
   onRenameDrawing: (drawingId: string, title: string) => void;
   onDeleteDrawing: (drawingId: string) => void;
   onManualSave: () => void;
+  onSaveToDrive: () => void;
+  onOpenLoadModal: () => void;
   onOpenMcp: () => void;
   onLogout: () => void;
 }
@@ -40,6 +42,8 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
   onRenameDrawing,
   onDeleteDrawing,
   onManualSave,
+  onSaveToDrive,
+  onOpenLoadModal,
   onOpenMcp,
   onLogout,
 }) => {
@@ -190,13 +194,35 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
           <div className="cloud-ws-popover">
             <div className="cloud-ws-popover-header">
               <span>Drawings ({drawings.length})</span>
-              <button
-                type="button"
-                className="cloud-ws-save-now"
-                onClick={onManualSave}
-              >
-                Save now
-              </button>
+              <div style={{ display: "inline-flex", gap: "8px" }}>
+                <button
+                  type="button"
+                  className="cloud-ws-save-now"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenLoadModal();
+                  }}
+                >
+                  Load...
+                </button>
+                <button
+                  type="button"
+                  className="cloud-ws-save-now"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onSaveToDrive();
+                  }}
+                >
+                  Save to Drive
+                </button>
+                <button
+                  type="button"
+                  className="cloud-ws-save-now"
+                  onClick={onManualSave}
+                >
+                  Save now
+                </button>
+              </div>
             </div>
             <div className="cloud-ws-list">
               {drawings.map((d) => (

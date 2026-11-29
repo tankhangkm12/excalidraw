@@ -1,4 +1,4 @@
-import { eyeIcon, loginIcon, stackPushIcon } from "@excalidraw/excalidraw/components/icons";
+import { eyeIcon, LoadIcon, loginIcon, stackPushIcon } from "@excalidraw/excalidraw/components/icons";
 import { MainMenu } from "@excalidraw/excalidraw/index";
 import React from "react";
 
@@ -18,14 +18,26 @@ export const AppMainMenu: React.FC<{
   theme: Theme | "system";
   refresh: () => void;
   user?: CloudUser;
+  onOpenLoadModal?: () => void;
+  onSaveToDrive?: () => void;
   onOpenMcp?: () => void;
   onLogout?: () => void;
 }> = React.memo((props) => {
   return (
     <MainMenu>
       <MainMenu.DefaultItems.LoadScene />
+      {props.onOpenLoadModal && (
+        <MainMenu.Item icon={LoadIcon} onSelect={() => props.onOpenLoadModal!()}>
+          Open from Cloud / Drive / Disk...
+        </MainMenu.Item>
+      )}
       <MainMenu.DefaultItems.SaveToActiveFile />
       <MainMenu.DefaultItems.Export />
+      {props.onSaveToDrive && (
+        <MainMenu.Item icon={stackPushIcon} onSelect={() => props.onSaveToDrive!()}>
+          Save to Google Drive
+        </MainMenu.Item>
+      )}
       <MainMenu.DefaultItems.SaveAsImage />
       {props.isCollabEnabled && (
         <MainMenu.DefaultItems.LiveCollaborationTrigger

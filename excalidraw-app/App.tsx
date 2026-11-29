@@ -35,6 +35,7 @@ import {
 import polyfill from "@excalidraw/excalidraw/polyfill";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadFromBlob } from "@excalidraw/excalidraw/data/blob";
+import { serializeAsJSON } from "@excalidraw/excalidraw/data/json";
 import { t } from "@excalidraw/excalidraw/i18n";
 
 import {
@@ -133,7 +134,18 @@ import { useSimulatedCollaborators } from "./debugCollaborators";
 import { AIComponents } from "./components/AI";
 import { CloudLoginScreen } from "./cloud/CloudLoginScreen";
 import { ExportToGoogleDrive } from "./cloud/ExportToGoogleDrive";
+import { LoadDrawingModal } from "./cloud/LoadDrawingModal";
 import { McpModal } from "./cloud/McpModal";
+import {
+  clearMemoryCache,
+  deleteCachedDrawing,
+  getCachedDrawing,
+  getCachedDrawingsList,
+  getCachedWorkspaces,
+  setCachedDrawing,
+  setCachedDrawingsList,
+  setCachedWorkspaces,
+} from "./cloud/cloudCache";
 import {
   CloudWorkspaceBar,
   type SyncStatus,
@@ -150,6 +162,7 @@ import {
   logout,
   renameDrawing,
   saveDrawing,
+  saveToGoogleDrive,
   updateWorkspace,
   type CloudUser,
   type DrawingMeta,
@@ -421,6 +434,8 @@ const ExcalidrawWrapper = ({
   const [activeDrawingId, setActiveDrawingId] = useState("");
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("idle");
   const [isMcpModalOpen, setIsMcpModalOpen] = useState(false);
+  const [isLoadModalOpen, setIsLoadModalOpen] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const activeTargetRef = useRef<{
     workspaceId: string;
@@ -645,30 +660,44 @@ const ExcalidrawWrapper = ({
 
     setSyncStatus("saving");
     try {
+      const appStatePatch = {
+        viewBackgroundColor: payload.appState.viewBackgroundColor,
+        gridSize: payload.appState.gridSize,
+        gridStep: payload.appState.gridStep,
+        gridModeEnabled: payload.appState.gridModeEnabled,
+        name: payload.appState.name,
+      };
       const updated = await saveDrawing(workspaceId, drawingId, {
         elements: payload.elements,
-        appState: {
-          viewBackgroundColor: payload.appState.viewBackgroundColor,
-          gridSize: payload.appState.gridSize,
-          gridStep: payload.appState.gridStep,
-          gridModeEnabled: payload.appState.gridModeEnabled,
-          name: payload.appState.name,
-        },
+        appState: appStatePatch,
         files: Object.keys(unsavedFiles).length ? unsavedFiles : undefined,
       });
       lastSavedSignatureRef.current = nextSig;
       for (const fileId of Object.keys(unsavedFiles)) {
         savedFileIdsRef.current.add(fileId);
       }
-      setDrawings((prev) =>
-        prev.map((d) => (d.id === updated.id ? updated : d)),
-      );
+      setCachedDrawing(user.id, workspaceId, drawingId, {
+        meta: updated,
+        scene: {
+          type: "excalidraw",
+          version: 2,
+          elements: [...payload.elements],
+          appState: appStatePatch,
+          updatedAt: updated.updatedAt,
+        },
+        files: payload.files,
+      });
+      setDrawings((prev) => {
+        const next = prev.map((d) => (d.id === updated.id ? updated : d));
+        setCachedDrawingsList(user.id, workspaceId, next);
+        return next;
+      });
       setSyncStatus("saved");
     } catch (err) {
       console.error("Cloud save failed:", err);
       setSyncStatus("error");
     }
-  }, []);
+  }, [user.id]);
 
   const scheduleCloudSave = useCallback(
     (
@@ -683,6 +712,31 @@ const ExcalidrawWrapper = ({
       if (nextSig === lastSavedSignatureRef.current) {
         return;
       }
+      const { workspaceId, drawingId } = activeTargetRef.current;
+      // Write-through to local cache immediately so switching back & forth is instant
+      setCachedDrawing(user.id, workspaceId, drawingId, {
+        meta: {
+          id: drawingId,
+          title: appState.name || "Untitled",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          elementCount: elements.filter((e) => !e.isDeleted).length,
+        },
+        scene: {
+          type: "excalidraw",
+          version: 2,
+          elements: [...elements],
+          appState: {
+            viewBackgroundColor: appState.viewBackgroundColor,
+            gridSize: appState.gridSize,
+            gridStep: appState.gridStep,
+            gridModeEnabled: appState.gridModeEnabled,
+            name: appState.name,
+          },
+          updatedAt: new Date().toISOString(),
+        },
+        files,
+      });
       pendingPayloadRef.current = { elements, appState, files };
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -691,7 +745,21 @@ const ExcalidrawWrapper = ({
         flushCloudSave();
       }, CLOUD_SAVE_DEBOUNCE_MS);
     },
-    [flushCloudSave],
+    [flushCloudSave, user.id],
+  );
+
+  const prefetchWorkspaceDrawings = useCallback(
+    (workspaceId: string, drawingList: DrawingMeta[], excludeId?: string) => {
+      for (const d of drawingList.slice(0, 6)) {
+        if (d.id === excludeId) continue;
+        if (!getCachedDrawing(user.id, workspaceId, d.id)) {
+          getDrawing(workspaceId, d.id)
+            .then((fresh) => setCachedDrawing(user.id, workspaceId, d.id, fresh))
+            .catch(() => {});
+        }
+      }
+    },
+    [user.id],
   );
 
   const openCloudDrawing = useCallback(
@@ -704,24 +772,10 @@ const ExcalidrawWrapper = ({
         return;
       }
       isSwitchingSceneRef.current = true;
-      try {
-        const data = await getDrawing(workspaceId, drawingId);
-        activeTargetRef.current = { workspaceId, drawingId };
-        setActiveWorkspaceId(workspaceId);
-        setActiveDrawingId(drawingId);
-        try {
-          localStorage.setItem(
-            `exc_cloud_${user.id}_ws`,
-            workspaceId,
-          );
-          localStorage.setItem(
-            `exc_cloud_${user.id}_dwg_${workspaceId}`,
-            drawingId,
-          );
-        } catch {
-          // ignore storage errors
-        }
-
+      const applyToCanvas = (
+        data: Awaited<ReturnType<typeof getDrawing>>,
+        resolveInitial: boolean,
+      ) => {
         savedFileIdsRef.current = new Set(Object.keys(data.files || {}));
         const restoredElements = restoreElements(
           data.scene.elements as any,
@@ -747,7 +801,7 @@ const ExcalidrawWrapper = ({
           saveTimerRef.current = null;
         }
 
-        if (isInitialResolve) {
+        if (resolveInitial) {
           initialStatePromiseRef.current.promise.resolve({
             elements: restoredElements,
             appState: restoredAppState,
@@ -766,6 +820,55 @@ const ExcalidrawWrapper = ({
             excalidrawAPI.addFiles(filesList as any);
           }
         }
+      };
+
+      try {
+        activeTargetRef.current = { workspaceId, drawingId };
+        setActiveWorkspaceId(workspaceId);
+        setActiveDrawingId(drawingId);
+        try {
+          localStorage.setItem(`exc_cloud_${user.id}_ws`, workspaceId);
+          localStorage.setItem(
+            `exc_cloud_${user.id}_dwg_${workspaceId}`,
+            drawingId,
+          );
+        } catch {
+          // ignore storage errors
+        }
+
+        const cached = getCachedDrawing(user.id, workspaceId, drawingId);
+        if (cached) {
+          applyToCanvas(cached, isInitialResolve);
+          setSyncStatus("saved");
+          isSwitchingSceneRef.current = false;
+          // Refresh silently from S3 in background if newer
+          const cachedUpdatedAt = cached.meta?.updatedAt || "";
+          const sigAtLoad = lastSavedSignatureRef.current;
+          getDrawing(workspaceId, drawingId)
+            .then((fresh) => {
+              setCachedDrawing(user.id, workspaceId, drawingId, fresh);
+              if (
+                activeTargetRef.current.workspaceId === workspaceId &&
+                activeTargetRef.current.drawingId === drawingId &&
+                lastSavedSignatureRef.current === sigAtLoad &&
+                !pendingPayloadRef.current &&
+                fresh.meta.updatedAt > cachedUpdatedAt
+              ) {
+                isSwitchingSceneRef.current = true;
+                try {
+                  applyToCanvas(fresh, false);
+                } finally {
+                  isSwitchingSceneRef.current = false;
+                }
+              }
+            })
+            .catch(() => {});
+          return;
+        }
+
+        const data = await getDrawing(workspaceId, drawingId);
+        setCachedDrawing(user.id, workspaceId, drawingId, data);
+        applyToCanvas(data, isInitialResolve);
         setSyncStatus("saved");
       } finally {
         isSwitchingSceneRef.current = false;
@@ -780,25 +883,51 @@ const ExcalidrawWrapper = ({
         return;
       }
       await flushCloudSave();
-      await updateWorkspace(workspaceId, { setActive: true });
+      const cachedList = getCachedDrawingsList(user.id, workspaceId);
+      if (cachedList && cachedList.length > 0) {
+        setDrawings(cachedList);
+        let rememberedId = cachedList[0].id;
+        try {
+          const r = localStorage.getItem(
+            `exc_cloud_${user.id}_dwg_${workspaceId}`,
+          );
+          if (r && cachedList.some((d) => d.id === r)) {
+            rememberedId = r;
+          }
+        } catch {
+          // ignore
+        }
+        await openCloudDrawing(workspaceId, rememberedId);
+      }
+      updateWorkspace(workspaceId, { setActive: true }).catch(() => {});
       const dwgs = await listDrawings(workspaceId);
       setDrawings(dwgs.drawings);
-      let targetDwgId = dwgs.drawings[0]?.id;
-      try {
-        const remembered = localStorage.getItem(
-          `exc_cloud_${user.id}_dwg_${workspaceId}`,
-        );
-        if (remembered && dwgs.drawings.some((d) => d.id === remembered)) {
-          targetDwgId = remembered;
+      setCachedDrawingsList(user.id, workspaceId, dwgs.drawings);
+      prefetchWorkspaceDrawings(workspaceId, dwgs.drawings);
+      if (!cachedList || cachedList.length === 0) {
+        let targetDwgId = dwgs.drawings[0]?.id;
+        try {
+          const remembered = localStorage.getItem(
+            `exc_cloud_${user.id}_dwg_${workspaceId}`,
+          );
+          if (remembered && dwgs.drawings.some((d) => d.id === remembered)) {
+            targetDwgId = remembered;
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
-      }
-      if (targetDwgId) {
-        await openCloudDrawing(workspaceId, targetDwgId);
+        if (targetDwgId) {
+          await openCloudDrawing(workspaceId, targetDwgId);
+        }
       }
     },
-    [activeWorkspaceId, flushCloudSave, openCloudDrawing, user.id],
+    [
+      activeWorkspaceId,
+      flushCloudSave,
+      openCloudDrawing,
+      prefetchWorkspaceDrawings,
+      user.id,
+    ],
   );
 
   const handleCreateWorkspace = useCallback(
@@ -895,13 +1024,15 @@ const ExcalidrawWrapper = ({
         saveTimerRef.current = null;
         pendingPayloadRef.current = null;
       }
+      deleteCachedDrawing(user.id, activeWorkspaceId, drawingId);
       const index = await deleteDrawing(activeWorkspaceId, drawingId);
       setDrawings(index.drawings);
+      setCachedDrawingsList(user.id, activeWorkspaceId, index.drawings);
       if (drawingId === activeDrawingId && index.drawings[0]) {
         await openCloudDrawing(activeWorkspaceId, index.drawings[0].id);
       }
     },
-    [activeDrawingId, activeWorkspaceId, openCloudDrawing],
+    [activeDrawingId, activeWorkspaceId, openCloudDrawing, user.id],
   );
 
   const handleManualSave = useCallback(() => {
@@ -916,6 +1047,175 @@ const ExcalidrawWrapper = ({
     flushCloudSave();
   }, [excalidrawAPI, flushCloudSave]);
 
+  const handleSaveCurrentToDrive = useCallback(async () => {
+    if (!excalidrawAPI) {
+      return;
+    }
+    const elements = excalidrawAPI.getSceneElements();
+    const appState = excalidrawAPI.getAppState();
+    const files = excalidrawAPI.getFiles();
+    const name = excalidrawAPI.getName() || "Untitled";
+    const content = serializeAsJSON(elements, appState, files, "local");
+
+    excalidrawAPI.setToast({ message: "Saving to Google Drive..." });
+    try {
+      const res = await saveToGoogleDrive(name, content);
+      excalidrawAPI.setToast({
+        message: `Saved "${res.name}" to Google Drive`,
+      });
+    } catch (err: any) {
+      if (err?.status === 403) {
+        const popup = window.open(
+          "/api/auth/google/drive?popup=1",
+          "excalidraw_google_drive",
+          "width=520,height=640",
+        );
+        if (!popup) {
+          await flushCloudSave();
+          window.location.href = "/api/auth/google/drive";
+          return;
+        }
+        const handler = async (ev: MessageEvent) => {
+          if (ev.origin !== window.location.origin) return;
+          if (ev.data?.type === "excalidraw_drive_connected") {
+            window.removeEventListener("message", handler);
+            try {
+              const res = await saveToGoogleDrive(name, content);
+              excalidrawAPI.setToast({
+                message: `Saved "${res.name}" to Google Drive`,
+              });
+            } catch (uploadErr: any) {
+              setErrorMessage(
+                uploadErr?.message || "Failed to save to Google Drive",
+              );
+            }
+          } else if (ev.data?.type === "excalidraw_drive_error") {
+            window.removeEventListener("message", handler);
+            setErrorMessage(
+              `Google Drive authorization failed: ${ev.data.error}`,
+            );
+          }
+        };
+        window.addEventListener("message", handler);
+        return;
+      }
+      setErrorMessage(err?.message || "Failed to save to Google Drive");
+    }
+  }, [excalidrawAPI, flushCloudSave]);
+
+  const handleSelectAnyCloudDrawing = useCallback(
+    async (workspaceId: string, drawingId: string) => {
+      await flushCloudSave();
+      if (workspaceId !== activeWorkspaceId) {
+        updateWorkspace(workspaceId, { setActive: true }).catch(() => {});
+        const dwgs = await listDrawings(workspaceId);
+        setDrawings(dwgs.drawings);
+        setCachedDrawingsList(user.id, workspaceId, dwgs.drawings);
+      }
+      await openCloudDrawing(workspaceId, drawingId);
+    },
+    [activeWorkspaceId, flushCloudSave, openCloudDrawing, user.id],
+  );
+
+  const handleImportSceneContent = useCallback(
+    async (title: string, rawJson: string, asNewDrawing: boolean) => {
+      if (!excalidrawAPI) {
+        return;
+      }
+      const parsed = JSON.parse(rawJson) as {
+        elements?: any[];
+        appState?: Record<string, any>;
+        files?: Record<string, any>;
+      };
+      const restoredElements = restoreElements(
+        parsed.elements || [],
+        null,
+        { repairBindings: true, deleteInvisibleElements: true },
+      );
+      const restoredAppState = restoreAppState(
+        {
+          ...(parsed.appState || {}),
+          name: title,
+        },
+        excalidrawAPI.getAppState(),
+      );
+      const filesMap = parsed.files || {};
+
+      if (asNewDrawing && activeWorkspaceId) {
+        await flushCloudSave();
+        const created = await createDrawing(activeWorkspaceId, title);
+        setDrawings((prev) => {
+          const next = [created, ...prev];
+          setCachedDrawingsList(user.id, activeWorkspaceId, next);
+          return next;
+        });
+        const savedMeta = await saveDrawing(activeWorkspaceId, created.id, {
+          title,
+          elements: restoredElements,
+          appState: restoredAppState,
+          files: Object.keys(filesMap).length ? filesMap : undefined,
+        });
+        setCachedDrawing(user.id, activeWorkspaceId, created.id, {
+          meta: savedMeta,
+          scene: {
+            type: "excalidraw",
+            version: 2,
+            elements: restoredElements,
+            appState: restoredAppState,
+            updatedAt: savedMeta.updatedAt,
+          },
+          files: filesMap,
+        });
+        await openCloudDrawing(activeWorkspaceId, created.id);
+      } else {
+        excalidrawAPI.updateScene({
+          elements: restoredElements,
+          appState: restoredAppState,
+          captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+        });
+        const fileList = Object.values(filesMap);
+        if (fileList.length) {
+          excalidrawAPI.addFiles(fileList as any);
+        }
+      }
+    },
+    [
+      activeWorkspaceId,
+      excalidrawAPI,
+      flushCloudSave,
+      openCloudDrawing,
+      user.id,
+    ],
+  );
+
+  const handleDiskFileChange = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file || !excalidrawAPI) {
+        return;
+      }
+      try {
+        const data = await loadFromBlob(
+          file,
+          excalidrawAPI.getAppState(),
+          excalidrawAPI.getSceneElements(),
+        );
+        excalidrawAPI.updateScene({
+          elements: data.elements,
+          appState: data.appState,
+          captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+        });
+        if (data.files) {
+          excalidrawAPI.addFiles(Object.values(data.files));
+        }
+      } catch (err: any) {
+        setErrorMessage(err?.message || "Failed to load file from disk");
+      }
+    },
+    [excalidrawAPI],
+  );
+
   useEffect(() => {
     if (!excalidrawAPI || (!isCollabDisabled && !collabAPI)) {
       return;
@@ -923,24 +1223,60 @@ const ExcalidrawWrapper = ({
 
     initializeScene({ collabAPI, excalidrawAPI }).then(async (data) => {
       try {
-        const wsIndex = await listWorkspaces();
-        setWorkspaces(wsIndex.workspaces);
-        let targetWsId = wsIndex.activeWorkspaceId || wsIndex.workspaces[0]?.id;
+        // Fast path: hydrate immediately from per-user local cache if available
+        let resolvedFromCache = false;
+        const cachedWs = getCachedWorkspaces(user.id);
+        let rememberedWsId: string | null = null;
         try {
-          const rememberedWs = localStorage.getItem(`exc_cloud_${user.id}_ws`);
-          if (
-            rememberedWs &&
-            wsIndex.workspaces.some((w) => w.id === rememberedWs)
-          ) {
-            targetWsId = rememberedWs;
-          }
+          rememberedWsId = localStorage.getItem(`exc_cloud_${user.id}_ws`);
         } catch {
           // ignore
+        }
+
+        if (cachedWs && cachedWs.workspaces.length > 0 && !data.isExternalScene) {
+          setWorkspaces(cachedWs.workspaces);
+          const wsId =
+            rememberedWsId &&
+            cachedWs.workspaces.some((w) => w.id === rememberedWsId)
+              ? rememberedWsId
+              : cachedWs.activeWorkspaceId || cachedWs.workspaces[0].id;
+          const cachedDwgs = getCachedDrawingsList(user.id, wsId);
+          if (cachedDwgs && cachedDwgs.length > 0) {
+            setDrawings(cachedDwgs);
+            let dwgId = cachedDwgs[0].id;
+            try {
+              const r = localStorage.getItem(
+                `exc_cloud_${user.id}_dwg_${wsId}`,
+              );
+              if (r && cachedDwgs.some((d) => d.id === r)) {
+                dwgId = r;
+              }
+            } catch {
+              // ignore
+            }
+            if (getCachedDrawing(user.id, wsId, dwgId)) {
+              await openCloudDrawing(wsId, dwgId, true);
+              resolvedFromCache = true;
+            }
+          }
+        }
+
+        const wsIndex = await listWorkspaces();
+        setWorkspaces(wsIndex.workspaces);
+        setCachedWorkspaces(user.id, wsIndex);
+
+        let targetWsId = wsIndex.activeWorkspaceId || wsIndex.workspaces[0]?.id;
+        if (
+          rememberedWsId &&
+          wsIndex.workspaces.some((w) => w.id === rememberedWsId)
+        ) {
+          targetWsId = rememberedWsId;
         }
 
         if (targetWsId) {
           const dwgIndex = await listDrawings(targetWsId);
           setDrawings(dwgIndex.drawings);
+          setCachedDrawingsList(user.id, targetWsId, dwgIndex.drawings);
           let targetDwgId = dwgIndex.drawings[0]?.id;
           try {
             const rememberedDwg = localStorage.getItem(
@@ -956,8 +1292,13 @@ const ExcalidrawWrapper = ({
             // ignore
           }
 
-          if (!data.isExternalScene && targetDwgId) {
+          prefetchWorkspaceDrawings(targetWsId, dwgIndex.drawings, targetDwgId);
+
+          if (!data.isExternalScene && targetDwgId && !resolvedFromCache) {
             await openCloudDrawing(targetWsId, targetDwgId, true);
+            return;
+          }
+          if (resolvedFromCache) {
             return;
           }
           setActiveWorkspaceId(targetWsId);
@@ -1113,6 +1454,7 @@ const ExcalidrawWrapper = ({
     loadImages,
     user.id,
     openCloudDrawing,
+    prefetchWorkspaceDrawings,
     flushCloudSave,
   ]);
 
@@ -1414,6 +1756,8 @@ const ExcalidrawWrapper = ({
                 onRenameDrawing={handleRenameDrawing}
                 onDeleteDrawing={handleDeleteDrawing}
                 onManualSave={handleManualSave}
+                onSaveToDrive={handleSaveCurrentToDrive}
+                onOpenLoadModal={() => setIsLoadModalOpen(true)}
                 onOpenMcp={() => setIsMcpModalOpen(true)}
                 onLogout={onLogout}
               />
@@ -1448,6 +1792,8 @@ const ExcalidrawWrapper = ({
           theme={appTheme}
           refresh={() => forceRefresh((prev) => !prev)}
           user={user}
+          onOpenLoadModal={() => setIsLoadModalOpen(true)}
+          onSaveToDrive={handleSaveCurrentToDrive}
           onOpenMcp={() => setIsMcpModalOpen(true)}
           onLogout={onLogout}
         />
@@ -1458,6 +1804,13 @@ const ExcalidrawWrapper = ({
         <OverwriteConfirmDialog>
           <OverwriteConfirmDialog.Actions.ExportToImage />
           <OverwriteConfirmDialog.Actions.SaveToDisk />
+          <OverwriteConfirmDialog.Action
+            title="Save to Google Drive"
+            actionLabel="Save to Drive"
+            onClick={handleSaveCurrentToDrive}
+          >
+            Back up the current drawing to your Google Drive Excalidraw folder.
+          </OverwriteConfirmDialog.Action>
         </OverwriteConfirmDialog>
         <AppFooter onChange={() => excalidrawAPI?.refresh()} />
         {excalidrawAPI && <AIComponents excalidrawAPI={excalidrawAPI} />}
@@ -1572,6 +1925,24 @@ const ExcalidrawWrapper = ({
               },
             },
             {
+              label: "Open from Cloud / Drive / Disk...",
+              category: DEFAULT_CATEGORIES.app,
+              predicate: true,
+              keywords: ["open", "load", "drive", "s3", "cloud", "disk"],
+              perform: () => {
+                setIsLoadModalOpen(true);
+              },
+            },
+            {
+              label: "Save to Google Drive",
+              category: DEFAULT_CATEGORIES.export,
+              predicate: true,
+              keywords: ["save", "drive", "google", "backup", "cloud"],
+              perform: () => {
+                handleSaveCurrentToDrive();
+              },
+            },
+            {
               label: "Create / Manage Personal MCP",
               category: DEFAULT_CATEGORIES.app,
               predicate: true,
@@ -1605,6 +1976,23 @@ const ExcalidrawWrapper = ({
           />
         )}
       </Excalidraw>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".excalidraw,.json,.png,.svg,application/json,image/png,image/svg+xml"
+        style={{ display: "none" }}
+        onChange={handleDiskFileChange}
+      />
+      <LoadDrawingModal
+        isOpen={isLoadModalOpen}
+        userId={user.id}
+        workspaces={workspaces}
+        activeWorkspaceId={activeWorkspaceId}
+        onClose={() => setIsLoadModalOpen(false)}
+        onLoadFromDisk={() => fileInputRef.current?.click()}
+        onSelectCloudDrawing={handleSelectAnyCloudDrawing}
+        onImportSceneContent={handleImportSceneContent}
+      />
       <McpModal
         isOpen={isMcpModalOpen}
         workspaces={workspaces}
@@ -1652,6 +2040,7 @@ const ExcalidrawApp = () => {
     try {
       await logout();
     } finally {
+      clearMemoryCache();
       try {
         localStorage.removeItem(STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS);
         localStorage.removeItem(STORAGE_KEYS.LOCAL_STORAGE_APP_STATE);
