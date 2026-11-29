@@ -21,14 +21,15 @@
 
   .load-modal-action,
   .load-modal-primary,
+  .group-modal-open-btn,
+  .group-modal-inline-form button[type="submit"],
+  .group-modal-inline-edit button[type="submit"],
   .save-name-confirm,
   .share-cloud-create-btn,
   .shared-bar-btn.is-primary,
   .mcp-modal-form button,
   .mcp-modal-code-row button,
-  .cloud-ws-create-form button,
-  .load-modal-inline-form button[type="submit"],
-  .load-modal-inline-edit button[type="submit"] {
+  .cloud-ws-create-form button {
     color: #121215;
   }
 

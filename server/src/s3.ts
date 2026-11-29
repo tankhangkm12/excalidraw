@@ -398,7 +398,7 @@ export class WorkspaceStorage {
       workspaces: [
         {
           id: wsId,
-          name: "My Workspace",
+          name: "My Group",
           createdAt: now,
           updatedAt: now,
         },

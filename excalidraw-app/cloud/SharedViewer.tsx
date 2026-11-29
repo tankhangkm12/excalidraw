@@ -218,7 +218,7 @@ export const SharedViewer: React.FC<{
         files,
       });
       excalidrawAPI.setToast({
-        message: `Saved copy "${created.title}" to your Cloud workspace`,
+        message: `Saved copy "${created.title}" to your Cloud group`,
       });
     } catch (err: any) {
       excalidrawAPI.setToast({
@@ -265,7 +265,7 @@ export const SharedViewer: React.FC<{
               </button>
             )}
             <a href="/" className="is-primary">
-              Go to My Workspace
+              Go to My Group
             </a>
           </div>
         </div>
@@ -351,7 +351,7 @@ export const SharedViewer: React.FC<{
             )}
 
             <a href="/" className="shared-bar-btn">
-              {viewerUser ? "My Workspace" : "Sign in"}
+              {viewerUser ? "My Group" : "Sign in"}
             </a>
           </div>
         )}

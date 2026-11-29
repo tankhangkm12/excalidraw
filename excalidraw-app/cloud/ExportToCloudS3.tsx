@@ -32,7 +32,7 @@ export const ExportToCloudS3: React.FC<{
       <h2>Save to Cloud (S3)</h2>
       <div className="Card-details">
         Save <strong>{drawingTitle || "current drawing"}</strong>
-        {workspaceName ? ` in "${workspaceName}"` : ""} to your private S3 workspace.
+        {workspaceName ? ` in "${workspaceName}"` : ""} to your private S3 group.
       </div>
       <IconButton
         className="Card-button"

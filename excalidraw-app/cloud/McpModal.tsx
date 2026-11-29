@@ -106,7 +106,7 @@ export const McpModal: React.FC<{
             <h2>Personal Excalidraw MCP</h2>
             <p>
               Create an isolated Streamable HTTP MCP endpoint for your AI
-              clients to draw and save directly into your cloud workspaces.
+              clients to draw and save directly into your cloud groups.
             </p>
           </div>
           <button
@@ -131,9 +131,9 @@ export const McpModal: React.FC<{
           <select
             value={workspaceId}
             onChange={(e) => setWorkspaceId(e.target.value)}
-            title="Workspace scope"
+            title="Group scope"
           >
-            <option value="">All my workspaces</option>
+            <option value="">All my groups</option>
             {workspaces.map((ws) => (
               <option key={ws.id} value={ws.id}>
                 Only: {ws.name}
@@ -196,7 +196,7 @@ export const McpModal: React.FC<{
               const scopeName = k.workspaceId
                 ? workspaces.find((w) => w.id === k.workspaceId)?.name ||
                   k.workspaceId
-                : "All workspaces";
+                : "All groups";
               return (
                 <div key={k.id} className="mcp-modal-key-row">
                   <div className="mcp-modal-key-info">

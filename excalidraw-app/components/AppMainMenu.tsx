@@ -11,6 +11,17 @@ import type { CloudUser } from "../cloud/cloudApi";
 
 import { saveDebugState } from "./DebugCanvas";
 
+const GroupSettingsIcon = (
+  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
+    <path
+      d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.38a1.5 1.5 0 0 1 1.15.54l1.14 1.37a1.5 1.5 0 0 0 1.15.54H19.5A1.5 1.5 0 0 1 21 8.95v8.55a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11Z"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
 export const AppMainMenu: React.FC<{
   onCollabDialogOpen: () => any;
   isCollaborating: boolean;
@@ -19,6 +30,7 @@ export const AppMainMenu: React.FC<{
   refresh: () => void;
   user?: CloudUser;
   onOpenLoadModal?: () => void;
+  onOpenGroupManager?: () => void;
   onOpenMcp?: () => void;
   onLogout?: () => void;
 }> = React.memo((props) => {
@@ -47,6 +59,14 @@ export const AppMainMenu: React.FC<{
       <MainMenu.DefaultItems.Help />
       <MainMenu.DefaultItems.ClearCanvas />
       <MainMenu.Separator />
+      {props.onOpenGroupManager && (
+        <MainMenu.Item
+          icon={GroupSettingsIcon}
+          onSelect={() => props.onOpenGroupManager!()}
+        >
+          Manage Groups
+        </MainMenu.Item>
+      )}
       {props.onOpenMcp && (
         <MainMenu.Item icon={stackPushIcon} onSelect={() => props.onOpenMcp!()}>
           Create / Manage MCP

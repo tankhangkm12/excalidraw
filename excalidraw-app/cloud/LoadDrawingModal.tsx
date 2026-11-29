@@ -9,7 +9,7 @@ import {
 import { getCachedDrawingsList, setCachedDrawingsList } from "./cloudCache";
 import "./LoadDrawingModal.scss";
 
-export type LoadSourceTab = "cloud" | "workspaces" | "drive" | "disk";
+export type LoadSourceTab = "cloud" | "drive" | "disk";
 
 let pickerApiPromise: Promise<void> | null = null;
 
@@ -84,32 +84,10 @@ export const LoadDrawingModal: React.FC<{
   onClose: () => void;
   onLoadFromDisk: () => void;
   onSelectCloudDrawing: (workspaceId: string, drawingId: string) => Promise<void>;
-  onCreateWorkspace: (name: string) => Promise<void>;
-  onRenameWorkspace: (workspaceId: string, name: string) => Promise<void>;
-  onDeleteWorkspace: (workspaceId: string) => Promise<void>;
-  onSwitchWorkspace: (workspaceId: string) => Promise<void>;
-  onCreatePageInWorkspace: (
-    workspaceId: string,
-    title: string,
-  ) => Promise<DrawingMeta | void>;
-  onRenamePageInWorkspace: (
-    workspaceId: string,
-    drawingId: string,
-    title: string,
-  ) => Promise<void>;
   onDeletePageInWorkspace: (
     workspaceId: string,
     drawingId: string,
   ) => Promise<DrawingMeta[]>;
-  onMovePageBetweenWorkspaces: (
-    sourceWorkspaceId: string,
-    drawingId: string,
-    targetWorkspaceId: string,
-  ) => Promise<{ sourceDrawings: DrawingMeta[]; targetDrawings: DrawingMeta[] }>;
-  onDuplicatePageInWorkspace: (
-    workspaceId: string,
-    drawingId: string,
-  ) => Promise<DrawingMeta | void>;
   onImportSceneContent: (
     title: string,
     rawJson: string,
@@ -123,30 +101,13 @@ export const LoadDrawingModal: React.FC<{
   onClose,
   onLoadFromDisk,
   onSelectCloudDrawing,
-  onCreateWorkspace,
-  onRenameWorkspace,
-  onDeleteWorkspace,
-  onSwitchWorkspace,
-  onCreatePageInWorkspace,
-  onRenamePageInWorkspace,
   onDeletePageInWorkspace,
-  onMovePageBetweenWorkspaces,
-  onDuplicatePageInWorkspace,
   onImportSceneContent,
 }) => {
   const [tab, setTab] = useState<LoadSourceTab>("cloud");
   const [selectedWsId, setSelectedWsId] = useState(activeWorkspaceId);
   const [cloudDrawings, setCloudDrawings] = useState<DrawingMeta[]>([]);
   const [loadingCloud, setLoadingCloud] = useState(false);
-
-  const [newWsName, setNewWsName] = useState("");
-  const [editingWsId, setEditingWsId] = useState<string | null>(null);
-  const [editingWsName, setEditingWsName] = useState("");
-  const [newPageTitle, setNewPageTitle] = useState("");
-  const [editingPageId, setEditingPageId] = useState<string | null>(null);
-  const [editingPageTitle, setEditingPageTitle] = useState("");
-  const [moveTargets, setMoveTargets] = useState<Record<string, string>>({});
-  const [wsActionBusy, setWsActionBusy] = useState(false);
 
   const [openingPicker, setOpeningPicker] = useState(false);
   const [importAsNew, setImportAsNew] = useState(true);
@@ -193,7 +154,7 @@ export const LoadDrawingModal: React.FC<{
 
   useEffect(() => {
     if (!isOpen) return;
-    if ((tab === "cloud" || tab === "workspaces") && selectedWsId) {
+    if (tab === "cloud" && selectedWsId) {
       refreshCloudList(selectedWsId);
     }
   }, [isOpen, tab, selectedWsId, refreshCloudList]);
@@ -285,9 +246,6 @@ export const LoadDrawingModal: React.FC<{
     }
   };
 
-  const otherWorkspaces = workspaces.filter((w) => w.id !== selectedWsId);
-  const selectedWorkspaceObj = workspaces.find((w) => w.id === selectedWsId);
-
   const handleDeleteCard = async (wsId: string, d: DrawingMeta) => {
     if (!window.confirm(`Delete "${d.title}"?`)) {
       return;
@@ -307,17 +265,13 @@ export const LoadDrawingModal: React.FC<{
   return (
     <div className="load-modal-backdrop" onMouseDown={onClose}>
       <div
-        className={`load-modal-card ${
-          tab === "cloud" || tab === "workspaces" ? "is-wide" : ""
-        }`}
+        className={`load-modal-card ${tab === "cloud" ? "is-wide" : ""}`}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="load-modal-header">
           <div>
-            <h2>Load &amp; Manage</h2>
-            <p>
-              Open drawings, manage workspaces, or move pages across workspaces.
-            </p>
+            <h2>Load Drawing</h2>
+            <p>Open a diagram from Cloud (S3), Google Drive, or local Disk.</p>
           </div>
           <button
             type="button"
@@ -336,13 +290,6 @@ export const LoadDrawingModal: React.FC<{
             onClick={() => setTab("cloud")}
           >
             Cloud (S3)
-          </button>
-          <button
-            type="button"
-            className={tab === "workspaces" ? "is-active" : ""}
-            onClick={() => setTab("workspaces")}
-          >
-            Workspaces
           </button>
           <button
             type="button"
@@ -366,7 +313,7 @@ export const LoadDrawingModal: React.FC<{
           <div className="load-modal-body">
             <div className="load-modal-toolbar">
               <label>
-                Workspace:
+                Group:
                 <select
                   value={selectedWsId}
                   onChange={(e) => setSelectedWsId(e.target.value)}
@@ -391,7 +338,7 @@ export const LoadDrawingModal: React.FC<{
                 <div className="load-modal-empty">Loading S3 drawings...</div>
               ) : cloudDrawings.length === 0 ? (
                 <div className="load-modal-empty">
-                  No drawings found in this workspace.
+                  No drawings found in this group.
                 </div>
               ) : (
                 cloudDrawings.map((d) => (
@@ -456,406 +403,6 @@ export const LoadDrawingModal: React.FC<{
           </div>
         )}
 
-        {tab === "workspaces" && (
-          <div className="load-modal-body load-modal-ws-split">
-            <div className="load-modal-ws-pane">
-              <div className="load-modal-pane-title">
-                Workspaces ({workspaces.length})
-              </div>
-              <form
-                className="load-modal-inline-form"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const name = newWsName.trim();
-                  if (!name || wsActionBusy) return;
-                  setWsActionBusy(true);
-                  setError(null);
-                  try {
-                    await onCreateWorkspace(name);
-                    setNewWsName("");
-                  } catch (err: any) {
-                    setError(err?.message || "Failed to create workspace");
-                  } finally {
-                    setWsActionBusy(false);
-                  }
-                }}
-              >
-                <input
-                  type="text"
-                  value={newWsName}
-                  onChange={(e) => setNewWsName(e.target.value)}
-                  placeholder="New workspace name..."
-                />
-                <button type="submit" disabled={wsActionBusy}>
-                  + Add
-                </button>
-              </form>
-
-              <div className="load-modal-ws-list">
-                {workspaces.map((ws) => (
-                  <div
-                    key={ws.id}
-                    className={`load-modal-ws-row ${
-                      ws.id === selectedWsId ? "is-selected" : ""
-                    }`}
-                    onClick={() => setSelectedWsId(ws.id)}
-                  >
-                    {editingWsId === ws.id ? (
-                      <form
-                        className="load-modal-inline-edit"
-                        onSubmit={async (e) => {
-                          e.preventDefault();
-                          const trimmed = editingWsName.trim();
-                          if (!trimmed) return;
-                          setWsActionBusy(true);
-                          try {
-                            await onRenameWorkspace(ws.id, trimmed);
-                            setEditingWsId(null);
-                          } catch (err: any) {
-                            setError(err?.message || "Failed to rename workspace");
-                          } finally {
-                            setWsActionBusy(false);
-                          }
-                        }}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="text"
-                          value={editingWsName}
-                          onChange={(e) => setEditingWsName(e.target.value)}
-                          autoFocus
-                        />
-                        <button type="submit" disabled={wsActionBusy}>
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingWsId(null)}
-                        >
-                          Cancel
-                        </button>
-                      </form>
-                    ) : (
-                      <>
-                        <div className="load-modal-ws-row-info">
-                          <strong>{ws.name}</strong>
-                          {ws.id === activeWorkspaceId && (
-                            <span className="load-modal-pill">Active</span>
-                          )}
-                        </div>
-                        <div
-                          className="load-modal-ws-row-actions"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {ws.id !== activeWorkspaceId && (
-                            <button
-                              type="button"
-                              title="Switch to this workspace"
-                              onClick={async () => {
-                                setWsActionBusy(true);
-                                try {
-                                  await onSwitchWorkspace(ws.id);
-                                  setSelectedWsId(ws.id);
-                                } finally {
-                                  setWsActionBusy(false);
-                                }
-                              }}
-                            >
-                              Use
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            title="Rename workspace"
-                            onClick={() => {
-                              setEditingWsId(ws.id);
-                              setEditingWsName(ws.name);
-                            }}
-                          >
-                            ✎
-                          </button>
-                          {workspaces.length > 1 && (
-                            <button
-                              type="button"
-                              className="is-danger"
-                              title="Delete workspace"
-                              onClick={async () => {
-                                if (
-                                  !window.confirm(
-                                    `Delete workspace "${ws.name}" and all its pages?`,
-                                  )
-                                ) {
-                                  return;
-                                }
-                                setWsActionBusy(true);
-                                try {
-                                  await onDeleteWorkspace(ws.id);
-                                } catch (err: any) {
-                                  setError(
-                                    err?.message || "Failed to delete workspace",
-                                  );
-                                } finally {
-                                  setWsActionBusy(false);
-                                }
-                              }}
-                            >
-                              ✕
-                            </button>
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="load-modal-pages-pane">
-              <div className="load-modal-pane-title">
-                Pages in "{selectedWorkspaceObj?.name || "Workspace"}" (
-                {cloudDrawings.length})
-              </div>
-              <form
-                className="load-modal-inline-form"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const title = newPageTitle.trim();
-                  if (!title || !selectedWsId || wsActionBusy) return;
-                  setWsActionBusy(true);
-                  setError(null);
-                  try {
-                    const created = await onCreatePageInWorkspace(
-                      selectedWsId,
-                      title,
-                    );
-                    if (created) {
-                      setCloudDrawings((prev) => [created, ...prev]);
-                    } else {
-                      await refreshCloudList(selectedWsId);
-                    }
-                    setNewPageTitle("");
-                  } catch (err: any) {
-                    setError(err?.message || "Failed to create page");
-                  } finally {
-                    setWsActionBusy(false);
-                  }
-                }}
-              >
-                <input
-                  type="text"
-                  value={newPageTitle}
-                  onChange={(e) => setNewPageTitle(e.target.value)}
-                  placeholder="New page title..."
-                />
-                <button type="submit" disabled={wsActionBusy}>
-                  + Add Page
-                </button>
-              </form>
-
-              <div className="load-modal-pages-list">
-                {loadingCloud && cloudDrawings.length === 0 ? (
-                  <div className="load-modal-empty">Loading pages...</div>
-                ) : cloudDrawings.length === 0 ? (
-                  <div className="load-modal-empty">No pages yet.</div>
-                ) : (
-                  cloudDrawings.map((d) => {
-                    const chosenTarget =
-                      moveTargets[d.id] || otherWorkspaces[0]?.id || "";
-                    return (
-                      <div key={d.id} className="load-modal-page-row">
-                        <img
-                          className="load-modal-page-mini-thumb"
-                          src={`/api/workspaces/${encodeURIComponent(selectedWsId)}/drawings/${encodeURIComponent(d.id)}/preview?v=${encodeURIComponent(d.updatedAt)}`}
-                          alt={d.title}
-                          loading="lazy"
-                        />
-                        <div className="load-modal-page-info">
-                          {editingPageId === d.id ? (
-                            <form
-                              className="load-modal-inline-edit"
-                              onSubmit={async (e) => {
-                                e.preventDefault();
-                                const trimmed = editingPageTitle.trim();
-                                if (!trimmed) return;
-                                setWsActionBusy(true);
-                                try {
-                                  await onRenamePageInWorkspace(
-                                    selectedWsId,
-                                    d.id,
-                                    trimmed,
-                                  );
-                                  setCloudDrawings((prev) =>
-                                    prev.map((x) =>
-                                      x.id === d.id
-                                        ? { ...x, title: trimmed }
-                                        : x,
-                                    ),
-                                  );
-                                  setEditingPageId(null);
-                                } catch (err: any) {
-                                  setError(
-                                    err?.message || "Failed to rename page",
-                                  );
-                                } finally {
-                                  setWsActionBusy(false);
-                                }
-                              }}
-                            >
-                              <input
-                                type="text"
-                                value={editingPageTitle}
-                                onChange={(e) =>
-                                  setEditingPageTitle(e.target.value)
-                                }
-                                autoFocus
-                              />
-                              <button type="submit" disabled={wsActionBusy}>
-                                Save
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingPageId(null)}
-                              >
-                                Cancel
-                              </button>
-                            </form>
-                          ) : (
-                            <>
-                              <strong>{d.title}</strong>
-                              <span>
-                                {d.elementCount} items ·{" "}
-                                {new Date(d.updatedAt).toLocaleString()}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                        {editingPageId !== d.id && (
-                          <div className="load-modal-page-actions">
-                            {otherWorkspaces.length > 0 && (
-                              <div className="load-modal-move-group">
-                                <select
-                                  value={chosenTarget}
-                                  onChange={(e) =>
-                                    setMoveTargets((prev) => ({
-                                      ...prev,
-                                      [d.id]: e.target.value,
-                                    }))
-                                  }
-                                  title="Move page to workspace"
-                                >
-                                  {otherWorkspaces.map((tw) => (
-                                    <option key={tw.id} value={tw.id}>
-                                      {tw.name}
-                                    </option>
-                                  ))}
-                                </select>
-                                <button
-                                  type="button"
-                                  disabled={busyId === d.id || !chosenTarget}
-                                  title="Move page to selected workspace"
-                                  onClick={async () => {
-                                    if (!chosenTarget) return;
-                                    setBusyId(d.id);
-                                    setError(null);
-                                    try {
-                                      const moved =
-                                        await onMovePageBetweenWorkspaces(
-                                          selectedWsId,
-                                          d.id,
-                                          chosenTarget,
-                                        );
-                                      setCloudDrawings(moved.sourceDrawings);
-                                    } catch (err: any) {
-                                      setError(
-                                        err?.message || "Failed to move page",
-                                      );
-                                    } finally {
-                                      setBusyId(null);
-                                    }
-                                  }}
-                                >
-                                  Move
-                                </button>
-                              </div>
-                            )}
-                            <button
-                              type="button"
-                              className="load-modal-action"
-                              disabled={busyId === d.id}
-                              onClick={async () => {
-                                setBusyId(d.id);
-                                try {
-                                  await onSelectCloudDrawing(
-                                    selectedWsId,
-                                    d.id,
-                                  );
-                                  onClose();
-                                } finally {
-                                  setBusyId(null);
-                                }
-                              }}
-                            >
-                              Open
-                            </button>
-                            <button
-                              type="button"
-                              title="Duplicate page"
-                              disabled={busyId === d.id}
-                              onClick={async () => {
-                                setBusyId(d.id);
-                                try {
-                                  const copy = await onDuplicatePageInWorkspace(
-                                    selectedWsId,
-                                    d.id,
-                                  );
-                                  if (copy) {
-                                    setCloudDrawings((prev) => [copy, ...prev]);
-                                  } else {
-                                    await refreshCloudList(selectedWsId);
-                                  }
-                                } catch (err: any) {
-                                  setError(
-                                    err?.message || "Failed to duplicate page",
-                                  );
-                                } finally {
-                                  setBusyId(null);
-                                }
-                              }}
-                            >
-                              Copy
-                            </button>
-                            <button
-                              type="button"
-                              title="Rename page"
-                              onClick={() => {
-                                setEditingPageId(d.id);
-                                setEditingPageTitle(d.title);
-                              }}
-                            >
-                              ✎
-                            </button>
-                            <button
-                              type="button"
-                              className="is-danger"
-                              title="Delete page"
-                              disabled={busyId === d.id}
-                              onClick={() =>
-                                handleDeleteCard(selectedWsId, d)
-                              }
-                            >
-                              ✕
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
         {tab === "drive" && (
           <div className="load-modal-body load-modal-disk">
             <label className="load-modal-checkbox load-modal-drive-toggle">
@@ -864,7 +411,7 @@ export const LoadDrawingModal: React.FC<{
                 checked={importAsNew}
                 onChange={(e) => setImportAsNew(e.target.checked)}
               />
-              Create as a new drawing in current workspace
+              Create as a new drawing in current group
             </label>
             <div>
               <button

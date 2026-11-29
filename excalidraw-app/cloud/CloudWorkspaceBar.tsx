@@ -74,7 +74,7 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
 
   return (
     <div className="cloud-ws-bar" ref={rootRef}>
-      {/* Workspace selector */}
+      {/* Group selector */}
       <div className="cloud-ws-dropdown">
         <button
           type="button"
@@ -82,18 +82,18 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
           onClick={() =>
             setOpenMenu((prev) => (prev === "workspaces" ? null : "workspaces"))
           }
-          title="Switch workspace"
+          title="Switch group"
         >
-          <span className="cloud-ws-badge">WS</span>
+          <span className="cloud-ws-badge">GP</span>
           <span className="cloud-ws-name">
-            {activeWorkspace?.name || "Workspace"}
+            {activeWorkspace?.name || "Group"}
           </span>
           <span className="cloud-ws-caret">▾</span>
         </button>
 
         {openMenu === "workspaces" && (
           <div className="cloud-ws-popover">
-            <div className="cloud-ws-popover-header">Workspaces</div>
+            <div className="cloud-ws-popover-header">Groups</div>
             <div className="cloud-ws-list">
               {workspaces.map((ws) => (
                 <div
@@ -115,9 +115,9 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
                   <button
                     type="button"
                     className="cloud-ws-icon-btn"
-                    title="Rename workspace"
+                    title="Rename group"
                     onClick={() => {
-                      const next = window.prompt("Rename workspace:", ws.name);
+                      const next = window.prompt("Rename group:", ws.name);
                       if (next && next.trim()) {
                         onRenameWorkspace(ws.id, next.trim());
                       }
@@ -129,11 +129,11 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
                     <button
                       type="button"
                       className="cloud-ws-icon-btn is-danger"
-                      title="Delete workspace"
+                      title="Delete group"
                       onClick={() => {
                         if (
                           window.confirm(
-                            `Delete workspace "${ws.name}" and all its drawings?`,
+                            `Delete group "${ws.name}" and all its drawings?`,
                           )
                         ) {
                           onDeleteWorkspace(ws.id);
@@ -159,7 +159,7 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
             >
               <input
                 type="text"
-                placeholder="New workspace name..."
+                placeholder="New group name..."
                 value={newWorkspaceName}
                 onChange={(e) => setNewWorkspaceName(e.target.value)}
               />
@@ -177,7 +177,7 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
           onClick={() =>
             setOpenMenu((prev) => (prev === "drawings" ? null : "drawings"))
           }
-          title="Manage cloud drawings in this workspace"
+          title="Manage cloud drawings in this group"
         >
           <span className="cloud-ws-name">
             {activeDrawing?.title || "Untitled"}

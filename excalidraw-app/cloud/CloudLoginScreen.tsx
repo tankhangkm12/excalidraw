@@ -35,7 +35,7 @@ export const CloudLoginScreen: React.FC<{
         </div>
         <h1 className="cloud-login-title">Excalidraw Cloud</h1>
         <p className="cloud-login-subtitle">
-          Sign in or sign up with Google to access your private workspaces and
+          Sign in or sign up with Google to access your private groups and
           sync drawings to S3 cloud storage.
         </p>
 
@@ -67,7 +67,7 @@ export const CloudLoginScreen: React.FC<{
         </a>
 
         <p className="cloud-login-note">
-          Each user gets isolated workspaces &amp; cloud-backed diagrams.
+          Each user gets isolated groups &amp; cloud-backed diagrams.
         </p>
       </div>
     </div>

@@ -167,9 +167,9 @@ export const ShareCloudModal: React.FC<{
       <div className="share-cloud-card" onMouseDown={(e) => e.stopPropagation()}>
         <div className="share-cloud-header">
           <div>
-            <h2>Share Diagram / Workspace</h2>
+            <h2>Share Diagram / Group</h2>
             <p>
-              Share a single page or entire workspace publicly or with specific
+              Share a single page or entire group publicly or with specific
               people by Google email.
             </p>
           </div>
@@ -200,7 +200,7 @@ export const ShareCloudModal: React.FC<{
                 className={scope === "workspace" ? "is-active" : ""}
                 onClick={() => setScope("workspace")}
               >
-                Entire Workspace
+                Entire Group
                 <span>
                   {workspace.name} ({drawings.length} pages)
                 </span>
@@ -344,7 +344,7 @@ export const ShareCloudModal: React.FC<{
             <div className="share-cloud-empty">Loading shares...</div>
           ) : workspaceShares.length === 0 ? (
             <div className="share-cloud-empty">
-              No share links created for this workspace yet.
+              No share links created for this group yet.
             </div>
           ) : (
             workspaceShares.map((s) => (
@@ -352,7 +352,7 @@ export const ShareCloudModal: React.FC<{
                 <div className="share-cloud-item-info">
                   <strong>
                     {s.scope === "workspace"
-                      ? `Workspace: ${s.workspaceName}`
+                      ? `Group: ${s.workspaceName}`
                       : `Page: ${s.drawingTitle || "Drawing"}`}
                   </strong>
                   <div className="share-cloud-badges">

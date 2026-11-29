@@ -133,6 +133,7 @@ import { CloudLoginScreen } from "./cloud/CloudLoginScreen";
 import { ExportToCloudS3 } from "./cloud/ExportToCloudS3";
 import { ExportToGoogleDrive } from "./cloud/ExportToGoogleDrive";
 import { ExportToImageCard } from "./cloud/ExportToImageCard";
+import { GroupManageModal } from "./cloud/GroupManageModal";
 import { LoadDrawingModal } from "./cloud/LoadDrawingModal";
 import { McpModal } from "./cloud/McpModal";
 import { SaveNameModal, type SaveTargetKind } from "./cloud/SaveNameModal";
@@ -432,6 +433,7 @@ const ExcalidrawWrapper = ({
   const [activeDrawingId, setActiveDrawingId] = useState("");
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("idle");
   const [isMcpModalOpen, setIsMcpModalOpen] = useState(false);
+  const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
   const [isLoadModalOpen, setIsLoadModalOpen] = useState(false);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [saveModalTarget, setSaveModalTarget] = useState<SaveTargetKind | null>(
@@ -1976,6 +1978,7 @@ const ExcalidrawWrapper = ({
           refresh={() => forceRefresh((prev) => !prev)}
           user={user}
           onOpenLoadModal={() => setIsLoadModalOpen(true)}
+          onOpenGroupManager={() => setIsGroupModalOpen(true)}
           onOpenMcp={() => setIsMcpModalOpen(true)}
           onLogout={onLogout}
         />
@@ -2128,6 +2131,15 @@ const ExcalidrawWrapper = ({
               },
             },
             {
+              label: "Manage Groups...",
+              category: DEFAULT_CATEGORIES.app,
+              predicate: true,
+              keywords: ["group", "workspace", "folder", "page", "move"],
+              perform: () => {
+                setIsGroupModalOpen(true);
+              },
+            },
+            {
               label: "Create / Manage Personal MCP",
               category: DEFAULT_CATEGORIES.app,
               predicate: true,
@@ -2176,16 +2188,25 @@ const ExcalidrawWrapper = ({
         onClose={() => setIsLoadModalOpen(false)}
         onLoadFromDisk={() => fileInputRef.current?.click()}
         onSelectCloudDrawing={handleSelectAnyCloudDrawing}
-        onCreateWorkspace={handleCreateWorkspace}
-        onRenameWorkspace={handleRenameWorkspace}
-        onDeleteWorkspace={handleDeleteWorkspace}
-        onSwitchWorkspace={handleSelectWorkspace}
-        onCreatePageInWorkspace={handleCreatePageInWorkspace}
-        onRenamePageInWorkspace={handleRenamePageInWorkspace}
         onDeletePageInWorkspace={handleDeletePageInWorkspace}
-        onMovePageBetweenWorkspaces={handleMovePageBetweenWorkspaces}
-        onDuplicatePageInWorkspace={handleDuplicatePageInWorkspace}
         onImportSceneContent={handleImportSceneContent}
+      />
+      <GroupManageModal
+        isOpen={isGroupModalOpen}
+        userId={user.id}
+        groups={workspaces}
+        activeGroupId={activeWorkspaceId}
+        onClose={() => setIsGroupModalOpen(false)}
+        onSelectCloudDrawing={handleSelectAnyCloudDrawing}
+        onCreateGroup={handleCreateWorkspace}
+        onRenameGroup={handleRenameWorkspace}
+        onDeleteGroup={handleDeleteWorkspace}
+        onSwitchGroup={handleSelectWorkspace}
+        onCreatePageInGroup={handleCreatePageInWorkspace}
+        onRenamePageInGroup={handleRenamePageInWorkspace}
+        onDeletePageInGroup={handleDeletePageInWorkspace}
+        onMovePageBetweenGroups={handleMovePageBetweenWorkspaces}
+        onDuplicatePageInGroup={handleDuplicatePageInWorkspace}
       />
       <McpModal
         isOpen={isMcpModalOpen}

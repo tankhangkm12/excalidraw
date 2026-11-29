@@ -13,7 +13,7 @@ const TARGET_TITLES: Record<SaveTargetKind, string> = {
 const TARGET_DESCRIPTIONS: Record<SaveTargetKind, string> = {
   disk: "Enter a file name before saving the .excalidraw file to your computer.",
   image: "Enter the image file name before choosing PNG or SVG export options.",
-  cloud: "Enter or confirm the drawing name to save to your Cloud (S3) workspace.",
+  cloud: "Enter or confirm the drawing name to save to your Cloud (S3) group.",
   drive: "Enter a file name to save as .excalidraw in your Google Drive.",
 };
 

@@ -235,7 +235,7 @@ export function createUserMcpServer(
   server.registerTool(
     "list_workspaces",
     {
-      description: "List cloud workspaces belonging to this authenticated user.",
+      description: "List cloud groups (workspaces) belonging to this authenticated user.",
       annotations: { readOnlyHint: true },
     },
     async (): Promise<CallToolResult> => {
@@ -253,15 +253,15 @@ export function createUserMcpServer(
   server.registerTool(
     "create_workspace",
     {
-      description: "Create a new cloud workspace for the user.",
+      description: "Create a new cloud group (workspace) for the user.",
       inputSchema: z.object({
-        name: z.string().min(1).max(80).describe("Workspace name."),
+        name: z.string().min(1).max(80).describe("Group name."),
       }),
     },
     async ({ name }): Promise<CallToolResult> => {
       if (boundWorkspaceId) {
         return errResult(
-          "Cannot create new workspaces using a single-workspace scoped MCP token.",
+          "Cannot create new groups using a single-group scoped MCP token.",
         );
       }
       const created = await storage.createWorkspace(userId, name);
@@ -272,13 +272,13 @@ export function createUserMcpServer(
   server.registerTool(
     "rename_workspace",
     {
-      description: "Rename one of the user's cloud workspaces.",
+      description: "Rename one of the user's cloud groups (workspaces).",
       inputSchema: z.object({
         workspaceId: z
           .string()
           .optional()
-          .describe("Target workspace ID (defaults to active/bound workspace)."),
-        name: z.string().min(1).max(80).describe("New workspace name."),
+          .describe("Target group/workspace ID (defaults to active/bound group)."),
+        name: z.string().min(1).max(80).describe("New group name."),
       }),
     },
     async ({ workspaceId, name }): Promise<CallToolResult> => {
@@ -287,7 +287,7 @@ export function createUserMcpServer(
       const index = await storage.updateWorkspace(userId, target.workspaceId, {
         name,
       });
-      if (!index) return errResult("Workspace not found");
+      if (!index) return errResult("Group not found");
       return jsonResult({ workspaceId: target.workspaceId, index });
     },
   );
@@ -296,15 +296,15 @@ export function createUserMcpServer(
     "delete_workspace",
     {
       description:
-        "Delete one of the user's cloud workspaces (cannot delete the last remaining workspace).",
+        "Delete one of the user's cloud groups (cannot delete the last remaining group).",
       inputSchema: z.object({
-        workspaceId: z.string().describe("Workspace ID to delete."),
+        workspaceId: z.string().describe("Group/workspace ID to delete."),
       }),
     },
     async ({ workspaceId }): Promise<CallToolResult> => {
       if (boundWorkspaceId) {
         return errResult(
-          "Cannot delete workspaces using a single-workspace scoped MCP token.",
+          "Cannot delete groups using a single-group scoped MCP token.",
         );
       }
       const safeWs = sanitizeId(workspaceId);
@@ -318,9 +318,9 @@ export function createUserMcpServer(
   server.registerTool(
     "switch_workspace",
     {
-      description: "Set one of the user's cloud workspaces as active.",
+      description: "Set one of the user's cloud groups (workspaces) as active.",
       inputSchema: z.object({
-        workspaceId: z.string().describe("Workspace ID to mark active."),
+        workspaceId: z.string().describe("Group/workspace ID to mark active."),
       }),
     },
     async ({ workspaceId }): Promise<CallToolResult> => {
