@@ -347,6 +347,10 @@ export default defineConfig(({ mode }) => {
           ],
           runtimeCaching: [
             {
+              urlPattern: /^\/api\//,
+              handler: "NetworkOnly",
+            },
+            {
               urlPattern: new RegExp(".+.woff2"),
               handler: "CacheFirst",
               options: {

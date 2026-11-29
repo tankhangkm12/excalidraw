@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { CloudConfirmModal, CloudDialog } from "./CloudDialog";
 import {
   listDrawings,
   type DrawingMeta,
@@ -61,8 +62,23 @@ export const GroupManageModal: React.FC<{
   const [groupActionBusy, setGroupActionBusy] = useState(false);
   const [busyPageId, setBusyPageId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<
+    | null
+    | { kind: "deleteGroup"; group: WorkspaceMeta }
+    | { kind: "deletePage"; groupId: string; page: DrawingMeta }
+  >(null);
+
+  const requestIdRef = useRef(0);
+  const selectedGroupRef = useRef(selectedGroupId);
+  selectedGroupRef.current = selectedGroupId;
 
   useEffect(() => {
+    if (!isOpen) {
+      setConfirmState(null);
+      setEditingGroupId(null);
+      setEditingPageId(null);
+      return;
+    }
     if (activeGroupId) {
       setSelectedGroupId(activeGroupId);
     }
@@ -74,35 +90,41 @@ export const GroupManageModal: React.FC<{
     }
   }, [groups, selectedGroupId]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, onClose]);
-
   const refreshPages = useCallback(
     async (groupId: string) => {
       if (!groupId) return;
+      const reqId = ++requestIdRef.current;
       const cached = getCachedDrawingsList(userId, groupId);
       if (cached) {
         setPages(cached);
+        setLoadingPages(false);
       } else {
+        setPages([]);
         setLoadingPages(true);
       }
       setError(null);
       try {
         const res = await listDrawings(groupId);
+        if (
+          reqId !== requestIdRef.current ||
+          selectedGroupRef.current !== groupId
+        ) {
+          return;
+        }
         setPages(res.drawings);
         setCachedDrawingsList(userId, groupId, res.drawings);
       } catch (err: any) {
+        if (
+          reqId !== requestIdRef.current ||
+          selectedGroupRef.current !== groupId
+        ) {
+          return;
+        }
         setError(err?.message || "Failed to load pages");
       } finally {
-        setLoadingPages(false);
+        if (reqId === requestIdRef.current) {
+          setLoadingPages(false);
+        }
       }
     },
     [userId],
@@ -114,22 +136,34 @@ export const GroupManageModal: React.FC<{
     }
   }, [isOpen, selectedGroupId, refreshPages]);
 
-  if (!isOpen) {
-    return null;
-  }
-
   const otherGroups = groups.filter((g) => g.id !== selectedGroupId);
   const selectedGroupObj = groups.find((g) => g.id === selectedGroupId);
 
-  const handleDeletePage = async (groupId: string, page: DrawingMeta) => {
-    if (!window.confirm(`Delete "${page.title}"?`)) {
+  const handleConfirmedDelete = async () => {
+    if (!confirmState) return;
+    const action = confirmState;
+    setConfirmState(null);
+    if (action.kind === "deleteGroup") {
+      setGroupActionBusy(true);
+      setError(null);
+      try {
+        await onDeleteGroup(action.group.id);
+      } catch (err: any) {
+        setError(err?.message || "Failed to delete group");
+      } finally {
+        setGroupActionBusy(false);
+      }
       return;
     }
+
+    const { groupId, page } = action;
     setBusyPageId(page.id);
     setError(null);
     try {
       const nextPages = await onDeletePageInGroup(groupId, page.id);
-      setPages(nextPages);
+      if (selectedGroupRef.current === groupId) {
+        setPages(nextPages);
+      }
     } catch (err: any) {
       setError(err?.message || "Failed to delete page");
     } finally {
@@ -138,10 +172,13 @@ export const GroupManageModal: React.FC<{
   };
 
   return (
-    <div className="group-modal-backdrop" onMouseDown={onClose}>
-      <div
-        className="group-modal-card"
-        onMouseDown={(e) => e.stopPropagation()}
+    <>
+      <CloudDialog
+        isOpen={isOpen}
+        onClose={onClose}
+        backdropClassName="group-modal-backdrop"
+        cardClassName="group-modal-card"
+        ariaLabel="Manage Groups"
       >
         <div className="group-modal-header">
           <div>
@@ -202,7 +239,15 @@ export const GroupManageModal: React.FC<{
                   className={`group-modal-row ${
                     grp.id === selectedGroupId ? "is-selected" : ""
                   }`}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setSelectedGroupId(grp.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelectedGroupId(grp.id);
+                    }
+                  }}
                 >
                   {editingGroupId === grp.id ? (
                     <form
@@ -255,11 +300,17 @@ export const GroupManageModal: React.FC<{
                           <button
                             type="button"
                             title="Switch to this group"
+                            disabled={groupActionBusy}
                             onClick={async () => {
                               setGroupActionBusy(true);
+                              setError(null);
                               try {
                                 await onSwitchGroup(grp.id);
                                 setSelectedGroupId(grp.id);
+                              } catch (err: any) {
+                                setError(
+                                  err?.message || "Failed to switch group",
+                                );
                               } finally {
                                 setGroupActionBusy(false);
                               }
@@ -271,6 +322,7 @@ export const GroupManageModal: React.FC<{
                         <button
                           type="button"
                           title="Rename group"
+                          aria-label={`Rename ${grp.name}`}
                           onClick={() => {
                             setEditingGroupId(grp.id);
                             setEditingGroupName(grp.name);
@@ -283,25 +335,11 @@ export const GroupManageModal: React.FC<{
                             type="button"
                             className="is-danger"
                             title="Delete group"
-                            onClick={async () => {
-                              if (
-                                !window.confirm(
-                                  `Delete group "${grp.name}" and all its pages?`,
-                                )
-                              ) {
-                                return;
-                              }
-                              setGroupActionBusy(true);
-                              try {
-                                await onDeleteGroup(grp.id);
-                              } catch (err: any) {
-                                setError(
-                                  err?.message || "Failed to delete group",
-                                );
-                              } finally {
-                                setGroupActionBusy(false);
-                              }
-                            }}
+                            aria-label={`Delete ${grp.name}`}
+                            disabled={groupActionBusy}
+                            onClick={() =>
+                              setConfirmState({ kind: "deleteGroup", group: grp })
+                            }
                           >
                             ✕
                           </button>
@@ -323,18 +361,18 @@ export const GroupManageModal: React.FC<{
               onSubmit={async (e) => {
                 e.preventDefault();
                 const title = newPageTitle.trim();
-                if (!title || !selectedGroupId || groupActionBusy) return;
+                const targetGid = selectedGroupId;
+                if (!title || !targetGid || groupActionBusy) return;
                 setGroupActionBusy(true);
                 setError(null);
                 try {
-                  const created = await onCreatePageInGroup(
-                    selectedGroupId,
-                    title,
-                  );
-                  if (created) {
-                    setPages((prev) => [created, ...prev]);
-                  } else {
-                    await refreshPages(selectedGroupId);
+                  const created = await onCreatePageInGroup(targetGid, title);
+                  if (selectedGroupRef.current === targetGid) {
+                    if (created) {
+                      setPages((prev) => [created, ...prev]);
+                    } else {
+                      await refreshPages(targetGid);
+                    }
                   }
                   setNewPageTitle("");
                 } catch (err: any) {
@@ -362,8 +400,11 @@ export const GroupManageModal: React.FC<{
                 <div className="group-modal-empty">No pages yet.</div>
               ) : (
                 pages.map((d) => {
+                  const rawTarget = moveTargets[d.id];
                   const chosenTarget =
-                    moveTargets[d.id] || otherGroups[0]?.id || "";
+                    rawTarget && otherGroups.some((g) => g.id === rawTarget)
+                      ? rawTarget
+                      : otherGroups[0]?.id || "";
                   return (
                     <div key={d.id} className="group-modal-page-row">
                       <img
@@ -379,21 +420,24 @@ export const GroupManageModal: React.FC<{
                             onSubmit={async (e) => {
                               e.preventDefault();
                               const trimmed = editingPageTitle.trim();
+                              const targetGid = selectedGroupId;
                               if (!trimmed) return;
                               setGroupActionBusy(true);
                               try {
                                 await onRenamePageInGroup(
-                                  selectedGroupId,
+                                  targetGid,
                                   d.id,
                                   trimmed,
                                 );
-                                setPages((prev) =>
-                                  prev.map((x) =>
-                                    x.id === d.id
-                                      ? { ...x, title: trimmed }
-                                      : x,
-                                  ),
-                                );
+                                if (selectedGroupRef.current === targetGid) {
+                                  setPages((prev) =>
+                                    prev.map((x) =>
+                                      x.id === d.id
+                                        ? { ...x, title: trimmed }
+                                        : x,
+                                    ),
+                                  );
+                                }
                                 setEditingPageId(null);
                               } catch (err: any) {
                                 setError(
@@ -458,16 +502,19 @@ export const GroupManageModal: React.FC<{
                                 title="Move page to selected group"
                                 onClick={async () => {
                                   if (!chosenTarget) return;
+                                  const srcGid = selectedGroupId;
                                   setBusyPageId(d.id);
                                   setError(null);
                                   try {
                                     const moved =
                                       await onMovePageBetweenGroups(
-                                        selectedGroupId,
+                                        srcGid,
                                         d.id,
                                         chosenTarget,
                                       );
-                                    setPages(moved.sourceDrawings);
+                                    if (selectedGroupRef.current === srcGid) {
+                                      setPages(moved.sourceDrawings);
+                                    }
                                   } catch (err: any) {
                                     setError(
                                       err?.message || "Failed to move page",
@@ -487,12 +534,15 @@ export const GroupManageModal: React.FC<{
                             disabled={busyPageId === d.id}
                             onClick={async () => {
                               setBusyPageId(d.id);
+                              setError(null);
                               try {
                                 await onSelectCloudDrawing(
                                   selectedGroupId,
                                   d.id,
                                 );
                                 onClose();
+                              } catch (err: any) {
+                                setError(err?.message || "Failed to open page");
                               } finally {
                                 setBusyPageId(null);
                               }
@@ -505,16 +555,19 @@ export const GroupManageModal: React.FC<{
                             title="Duplicate page"
                             disabled={busyPageId === d.id}
                             onClick={async () => {
+                              const targetGid = selectedGroupId;
                               setBusyPageId(d.id);
                               try {
                                 const copy = await onDuplicatePageInGroup(
-                                  selectedGroupId,
+                                  targetGid,
                                   d.id,
                                 );
-                                if (copy) {
-                                  setPages((prev) => [copy, ...prev]);
-                                } else {
-                                  await refreshPages(selectedGroupId);
+                                if (selectedGroupRef.current === targetGid) {
+                                  if (copy) {
+                                    setPages((prev) => [copy, ...prev]);
+                                  } else {
+                                    await refreshPages(targetGid);
+                                  }
                                 }
                               } catch (err: any) {
                                 setError(
@@ -530,6 +583,7 @@ export const GroupManageModal: React.FC<{
                           <button
                             type="button"
                             title="Rename page"
+                            aria-label={`Rename ${d.title}`}
                             onClick={() => {
                               setEditingPageId(d.id);
                               setEditingPageTitle(d.title);
@@ -541,9 +595,14 @@ export const GroupManageModal: React.FC<{
                             type="button"
                             className="is-danger"
                             title="Delete page"
+                            aria-label={`Delete ${d.title}`}
                             disabled={busyPageId === d.id}
                             onClick={() =>
-                              handleDeletePage(selectedGroupId, d)
+                              setConfirmState({
+                                kind: "deletePage",
+                                groupId: selectedGroupId,
+                                page: d,
+                              })
                             }
                           >
                             ✕
@@ -557,7 +616,25 @@ export const GroupManageModal: React.FC<{
             </div>
           </div>
         </div>
-      </div>
-    </div>
+      </CloudDialog>
+
+      <CloudConfirmModal
+        isOpen={Boolean(confirmState)}
+        title={
+          confirmState?.kind === "deleteGroup"
+            ? "Delete group?"
+            : "Delete page?"
+        }
+        message={
+          confirmState?.kind === "deleteGroup"
+            ? `Delete group "${confirmState.group.name}" and all its pages?`
+            : `Delete "${confirmState?.page.title || "Untitled"}"?`
+        }
+        confirmLabel="Delete"
+        danger
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => void handleConfirmedDelete()}
+      />
+    </>
   );
 };

@@ -60,6 +60,10 @@
   font-size: 13px;
 }
 
+:root.theme--dark .cloud-login-notice {
+  color: #a8a5ff;
+}
+
 .cloud-login-error {
   margin-bottom: 16px;
   padding: 10px 12px;

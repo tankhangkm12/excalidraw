@@ -20,12 +20,11 @@
       name="description"
       content="Excalidraw is a virtual collaborative whiteboard tool that lets you easily sketch diagrams that have a hand-drawn feel to them."
     />
-    <meta name="image" content="https://excalidraw.com/og-image-3.png" />
+    <meta name="image" content="/og-image-3.png" />
 
     <!-- Open Graph / Facebook -->
     <meta property="og:site_name" content="Excalidraw" />
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://excalidraw.com" />
     <meta
       property="og:title"
       content="Excalidraw — Collaborative whiteboarding made easy"
@@ -35,12 +34,10 @@
       property="og:description"
       content="Excalidraw is a virtual collaborative whiteboard tool that lets you easily sketch diagrams that have a hand-drawn feel to them."
     />
-    <meta property="og:image" content="https://excalidraw.com/og-image-3.png" />
+    <meta property="og:image" content="/og-image-3.png" />
 
     <!-- Twitter -->
     <meta property="twitter:card" content="summary_large_image" />
-    <meta property="twitter:site" content="@excalidraw" />
-    <meta property="twitter:url" content="https://excalidraw.com" />
     <meta
       property="twitter:title"
       content="Excalidraw — Collaborative whiteboarding made easy"
@@ -49,34 +46,38 @@
       property="twitter:description"
       content="Excalidraw is a virtual collaborative whiteboard tool that lets you easily sketch diagrams that have a hand-drawn feel to them."
     />
-    <meta
-      property="twitter:image"
-      content="https://excalidraw.com/og-image-3.png"
-    />
-
-    <link rel="canonical" href="https://excalidraw.com" />
+    <meta property="twitter:image" content="/og-image-3.png" />
 
     <!------------------------------------------------------------------------->
     <!--   to minimize white flash on load when user has dark mode enabled   -->
     <script>
       try {
         function setTheme(theme) {
+          var root = document.documentElement;
           if (theme === "dark") {
-            document.documentElement.classList.add("dark");
+            root.classList.add("dark", "theme--dark");
+            root.classList.remove("theme--light");
           } else {
-            document.documentElement.classList.remove("dark");
+            root.classList.remove("dark", "theme--dark");
+            root.classList.add("theme--light");
           }
         }
 
         function getTheme() {
-          const theme = window.localStorage.getItem("excalidraw-theme");
+          var raw = window.localStorage.getItem("excalidraw-theme");
+          var theme = raw;
+          if (raw && raw.charAt(0) === '"') {
+            try {
+              theme = JSON.parse(raw);
+            } catch (e) {}
+          }
 
-          if (theme && theme === "system") {
+          if (!theme || theme === "system") {
             return window.matchMedia("(prefers-color-scheme: dark)").matches
               ? "dark"
               : "light";
           } else {
-            return theme || "light";
+            return theme === "dark" ? "dark" : "light";
           }
         }
 
@@ -195,39 +196,5 @@
     </header>
     <div id="root"></div>
     <script type="module" src="index.tsx"></script>
-    <% if (typeof PROD != 'undefined' && PROD == true) { %>
-    <!-- 100% privacy friendly analytics -->
-    <script>
-      // need to load this script dynamically bcs. of iframe embed tracking
-      var scriptEle = document.createElement("script");
-      scriptEle.setAttribute(
-        "src",
-        "https://scripts.simpleanalyticscdn.com/latest.js",
-      );
-      scriptEle.setAttribute("type", "text/javascript");
-      scriptEle.setAttribute("defer", true);
-      scriptEle.setAttribute("async", true);
-      // if iframe
-      if (window.self !== window.top) {
-        scriptEle.setAttribute("data-auto-collect", true);
-      }
-
-      document.body.appendChild(scriptEle);
-
-      // if iframe
-      if (window.self !== window.top) {
-        scriptEle.addEventListener("load", () => {
-          if (window.sa_pageview) {
-            window.window.sa_event(action, {
-              category: "iframe",
-              label: "embed",
-              value: window.location.pathname,
-            });
-          }
-        });
-      }
-    </script>
-    <!-- end LEGACY GOOGLE ANALYTICS -->
-    <% } %>
   </body>
 </html>

@@ -1,5 +1,13 @@
-import { eyeIcon, LoadIcon, loginIcon, stackPushIcon } from "@excalidraw/excalidraw/components/icons";
-import { MainMenu } from "@excalidraw/excalidraw/index";
+import { isDarwin } from "@excalidraw/common";
+import {
+  eyeIcon,
+  LoadIcon,
+  loginIcon,
+  save,
+  share,
+  stackPushIcon,
+} from "@excalidraw/excalidraw/components/icons";
+import { MainMenu, useEditorInterface } from "@excalidraw/excalidraw/index";
 import React from "react";
 
 import { isDevEnv } from "@excalidraw/common";
@@ -30,16 +38,21 @@ export const AppMainMenu: React.FC<{
   refresh: () => void;
   user?: CloudUser;
   onOpenLoadModal?: () => void;
+  onQuickCloudSave?: () => void;
+  onOpenShareModal?: () => void;
   onOpenGroupManager?: () => void;
   onOpenMcp?: () => void;
   onLogout?: () => void;
 }> = React.memo((props) => {
+  const editorInterface = useEditorInterface();
+  const isMobile = editorInterface.formFactor === "phone";
+
   return (
     <MainMenu>
       {props.onOpenLoadModal ? (
         <MainMenu.Item
           icon={LoadIcon}
-          shortcut="Ctrl+O"
+          shortcut={isDarwin ? "⌘O" : "Ctrl+O"}
           onSelect={() => props.onOpenLoadModal!()}
         >
           Open
@@ -47,7 +60,21 @@ export const AppMainMenu: React.FC<{
       ) : (
         <MainMenu.DefaultItems.LoadScene />
       )}
+      {props.onQuickCloudSave && (
+        <MainMenu.Item
+          icon={save}
+          shortcut={isDarwin ? "⌘S" : "Ctrl+S"}
+          onSelect={() => props.onQuickCloudSave!()}
+        >
+          Save to Cloud
+        </MainMenu.Item>
+      )}
       <MainMenu.DefaultItems.Export />
+      {isMobile && props.onOpenShareModal && (
+        <MainMenu.Item icon={share} onSelect={() => props.onOpenShareModal!()}>
+          Share Link / Access
+        </MainMenu.Item>
+      )}
       {props.isCollabEnabled && (
         <MainMenu.DefaultItems.LiveCollaborationTrigger
           isCollaborating={props.isCollaborating}

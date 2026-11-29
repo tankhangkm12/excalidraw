@@ -20,6 +20,8 @@ import {
   type DrawingMeta,
   type PublicShareView,
 } from "./cloudApi";
+import { CloudConfirmModal, CloudPromptModal } from "./CloudDialog";
+import { generateDrawingThumbnail } from "./thumbnail";
 import "./SharedViewer.scss";
 
 export const PENDING_SHARE_STORAGE_KEY = "exc_pending_share_id";
@@ -45,12 +47,31 @@ export const SharedViewer: React.FC<{
   const [activeDrawingId, setActiveDrawingId] = useState("");
   const [saving, setSaving] = useState(false);
   const [copying, setCopying] = useState(false);
+  const [creatingPage, setCreatingPage] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [showNewPagePrompt, setShowNewPagePrompt] = useState(false);
+  const [pendingSwitchDrawingId, setPendingSwitchDrawingId] = useState<
+    string | null
+  >(null);
   const appliedInitialRef = useRef(false);
+  const lastSavedSigRef = useRef("");
+  const pageReqSeqRef = useRef(0);
 
   const { editorTheme, setAppTheme } = useHandleAppTheme();
 
+  const computeSceneSig = (elements: readonly any[]) =>
+    elements
+      .map((el) => `${el.id}:${el.version}:${el.isDeleted ? 1 : 0}`)
+      .join("|");
+
   useEffect(() => {
     let cancelled = false;
+    appliedInitialRef.current = false;
+    lastSavedSigRef.current = "";
+    setDirty(false);
+    setActiveDrawingId("");
+    setState({ status: "loading" });
+
     (async () => {
       try {
         const [sharedRes, me] = await Promise.all([
@@ -110,6 +131,8 @@ export const SharedViewer: React.FC<{
         },
         excalidrawAPI.getAppState(),
       );
+      lastSavedSigRef.current = computeSceneSig(elements);
+      setDirty(false);
       excalidrawAPI.updateScene({
         elements,
         appState,
@@ -134,20 +157,46 @@ export const SharedViewer: React.FC<{
     }
   }, [state, excalidrawAPI, applyDrawingData]);
 
+  const loadSharedPage = useCallback(
+    async (drawingId: string) => {
+      const seq = ++pageReqSeqRef.current;
+      try {
+        const loaded = await fetchSharedDrawing(shareId, drawingId);
+        if (seq !== pageReqSeqRef.current) return;
+        setActiveDrawingId(loaded.meta.id);
+        applyDrawingData(loaded);
+      } catch (err: any) {
+        if (seq !== pageReqSeqRef.current) return;
+        excalidrawAPI?.setToast({
+          message: err?.message || "Failed to load shared page",
+        });
+      }
+    },
+    [shareId, applyDrawingData, excalidrawAPI],
+  );
+
   const handleSelectPage = async (drawingId: string) => {
     if (drawingId === activeDrawingId) return;
-    const loaded = await fetchSharedDrawing(shareId, drawingId);
-    setActiveDrawingId(loaded.meta.id);
-    applyDrawingData(loaded);
+    if (state.status === "ready" && state.share.permission === "edit" && dirty) {
+      setPendingSwitchDrawingId(drawingId);
+      return;
+    }
+    await loadSharedPage(drawingId);
   };
 
-  const handleSaveShared = async () => {
+  const handleSaveShared = useCallback(async () => {
     if (!excalidrawAPI || !activeDrawingId || state.status !== "ready") return;
+    if (state.share.permission !== "edit" || saving) return;
     setSaving(true);
     try {
       const elements = excalidrawAPI.getSceneElementsIncludingDeleted();
       const appState = excalidrawAPI.getAppState();
       const files = excalidrawAPI.getFiles();
+      const thumbnailDataUrl = await generateDrawingThumbnail(
+        elements,
+        appState,
+        files,
+      );
       const updated = await saveSharedDrawing(shareId, activeDrawingId, {
         elements,
         appState: {
@@ -158,7 +207,10 @@ export const SharedViewer: React.FC<{
           name: appState.name,
         },
         files,
+        thumbnailDataUrl,
       });
+      lastSavedSigRef.current = computeSceneSig(elements);
+      setDirty(false);
       setState((prev) =>
         prev.status === "ready"
           ? {
@@ -177,19 +229,53 @@ export const SharedViewer: React.FC<{
     } finally {
       setSaving(false);
     }
-  };
+  }, [excalidrawAPI, activeDrawingId, state, shareId, saving]);
 
-  const handleCreateSharedPage = async () => {
-    if (state.status !== "ready") return;
-    const title = window.prompt("New page title:", "Untitled");
-    if (!title || !title.trim()) return;
-    const created = await createSharedDrawing(shareId, title.trim());
-    setState((prev) =>
-      prev.status === "ready"
-        ? { ...prev, drawings: [created, ...prev.drawings] }
-        : prev,
-    );
-    await handleSelectPage(created.id);
+  useEffect(() => {
+    if (state.status !== "ready" || state.share.permission !== "edit") {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "s"
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!showNewPagePrompt && !pendingSwitchDrawingId) {
+          void handleSaveShared();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [
+    state,
+    showNewPagePrompt,
+    pendingSwitchDrawingId,
+    handleSaveShared,
+  ]);
+
+  const handleCreateSharedPage = async (title: string) => {
+    if (state.status !== "ready" || creatingPage) return;
+    setCreatingPage(true);
+    try {
+      const created = await createSharedDrawing(shareId, title);
+      setState((prev) =>
+        prev.status === "ready"
+          ? { ...prev, drawings: [created, ...prev.drawings] }
+          : prev,
+      );
+      await loadSharedPage(created.id);
+    } catch (err: any) {
+      excalidrawAPI?.setToast({
+        message: err?.message || "Failed to create shared page",
+      });
+    } finally {
+      setCreatingPage(false);
+    }
   };
 
   const handleCopyToMyCloud = async () => {
@@ -205,6 +291,11 @@ export const SharedViewer: React.FC<{
       const elements = excalidrawAPI.getSceneElementsIncludingDeleted();
       const appState = excalidrawAPI.getAppState();
       const files = excalidrawAPI.getFiles();
+      const thumbnailDataUrl = await generateDrawingThumbnail(
+        elements,
+        appState,
+        files,
+      );
       await saveDrawing(targetWs, created.id, {
         title: created.title,
         elements,
@@ -216,6 +307,7 @@ export const SharedViewer: React.FC<{
           name: created.title,
         },
         files,
+        thumbnailDataUrl,
       });
       excalidrawAPI.setToast({
         message: `Saved copy "${created.title}" to your Cloud group`,
@@ -283,6 +375,12 @@ export const SharedViewer: React.FC<{
         viewModeEnabled={!isEditable}
         theme={editorTheme}
         onThemeChange={setAppTheme}
+        onChange={(elements) => {
+          if (isEditable && appliedInitialRef.current) {
+            const sig = computeSceneSig(elements);
+            setDirty(sig !== lastSavedSigRef.current);
+          }
+        }}
         UIOptions={{
           canvasActions: {
             toggleTheme: true,
@@ -322,9 +420,10 @@ export const SharedViewer: React.FC<{
               <button
                 type="button"
                 className="shared-bar-btn"
-                onClick={handleCreateSharedPage}
+                disabled={creatingPage}
+                onClick={() => setShowNewPagePrompt(true)}
               >
-                + New page
+                {creatingPage ? "Creating..." : "+ New page"}
               </button>
             )}
 
@@ -333,9 +432,11 @@ export const SharedViewer: React.FC<{
                 type="button"
                 className="shared-bar-btn is-primary"
                 disabled={saving}
-                onClick={handleSaveShared}
+                onClick={() => {
+                  void handleSaveShared();
+                }}
               >
-                {saving ? "Saving..." : "Save"}
+                {saving ? "Saving..." : dirty ? "Save *" : "Save"}
               </button>
             )}
 
@@ -344,7 +445,9 @@ export const SharedViewer: React.FC<{
                 type="button"
                 className="shared-bar-btn"
                 disabled={copying}
-                onClick={handleCopyToMyCloud}
+                onClick={() => {
+                  void handleCopyToMyCloud();
+                }}
               >
                 {copying ? "Copying..." : "Copy to my Cloud"}
               </button>
@@ -355,6 +458,35 @@ export const SharedViewer: React.FC<{
             </a>
           </div>
         )}
+      />
+
+      <CloudPromptModal
+        isOpen={showNewPagePrompt}
+        title="New Shared Page"
+        initialValue="Untitled"
+        placeholder="Page title..."
+        submitLabel="Create"
+        onCancel={() => setShowNewPagePrompt(false)}
+        onSubmit={(title) => {
+          setShowNewPagePrompt(false);
+          void handleCreateSharedPage(title);
+        }}
+      />
+
+      <CloudConfirmModal
+        isOpen={pendingSwitchDrawingId !== null}
+        title="Unsaved Changes"
+        message="You have unsaved edits on this shared page. Switch pages without saving?"
+        confirmLabel="Switch page"
+        danger
+        onCancel={() => setPendingSwitchDrawingId(null)}
+        onConfirm={() => {
+          const targetId = pendingSwitchDrawingId;
+          setPendingSwitchDrawingId(null);
+          if (targetId) {
+            void loadSharedPage(targetId);
+          }
+        }}
       />
     </div>
   );

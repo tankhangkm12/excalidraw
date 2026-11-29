@@ -27,9 +27,12 @@
   .save-name-confirm,
   .share-cloud-create-btn,
   .shared-bar-btn.is-primary,
+  .shared-viewer-error-actions .is-primary,
   .mcp-modal-form button,
   .mcp-modal-code-row button,
-  .cloud-ws-create-form button {
+  .cloud-ws-create-form button,
+  .cloud-dialog-confirm-actions button.is-primary,
+  .cloud-ws-badge {
     color: #121215;
   }
 

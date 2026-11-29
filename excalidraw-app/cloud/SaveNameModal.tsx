@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { CloudDialog } from "./CloudDialog";
 import "./SaveNameModal.scss";
 
 export type SaveTargetKind = "disk" | "image" | "cloud" | "drive";
@@ -27,36 +28,28 @@ export const SaveNameModal: React.FC<{
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const prevTargetRef = useRef<SaveTargetKind | null>(null);
 
   useEffect(() => {
-    if (target) {
+    let timer: number | undefined;
+    if (target && prevTargetRef.current !== target) {
       setName(initialName || "Untitled");
       setError(null);
       setSaving(false);
-      window.setTimeout(() => {
+      timer = window.setTimeout(() => {
         inputRef.current?.focus();
         inputRef.current?.select();
-      }, 10);
+      }, 20);
     }
-  }, [target, initialName]);
-
-  useEffect(() => {
-    if (!target) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !saving) {
-        onClose();
-      }
+    prevTargetRef.current = target;
+    return () => {
+      if (timer) window.clearTimeout(timer);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [target, saving, onClose]);
-
-  if (!target) {
-    return null;
-  }
+  }, [target, initialName]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!target || saving) return;
     const cleaned = name.trim() || "Untitled";
     setSaving(true);
     setError(null);
@@ -71,52 +64,57 @@ export const SaveNameModal: React.FC<{
   };
 
   return (
-    <div
-      className="save-name-backdrop"
-      onMouseDown={() => {
+    <CloudDialog
+      isOpen={Boolean(target)}
+      onClose={() => {
         if (!saving) onClose();
       }}
+      backdropClassName="save-name-backdrop"
+      cardClassName="save-name-card"
+      ariaLabel={target ? TARGET_TITLES[target] : "Save"}
     >
-      <div className="save-name-card" onMouseDown={(e) => e.stopPropagation()}>
-        <h2>{TARGET_TITLES[target]}</h2>
-        <p>{TARGET_DESCRIPTIONS[target]}</p>
-        <form onSubmit={handleSubmit}>
-          <div className="save-name-field">
-            <label htmlFor="exc-save-name-input">Name</label>
-            <input
-              id="exc-save-name-input"
-              ref={inputRef}
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              disabled={saving}
-              placeholder="Untitled"
-            />
-          </div>
-          {error && <div className="save-name-error">{error}</div>}
-          <div className="save-name-actions">
-            <button
-              type="button"
-              className="save-name-cancel"
-              onClick={onClose}
-              disabled={saving}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="save-name-confirm"
-              disabled={saving}
-            >
-              {saving
-                ? "Saving..."
-                : target === "image"
-                  ? "Continue"
-                  : "Save"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+      {target && (
+        <>
+          <h2>{TARGET_TITLES[target]}</h2>
+          <p>{TARGET_DESCRIPTIONS[target]}</p>
+          <form onSubmit={handleSubmit}>
+            <div className="save-name-field">
+              <label htmlFor="exc-save-name-input">Name</label>
+              <input
+                id="exc-save-name-input"
+                ref={inputRef}
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                disabled={saving}
+                placeholder="Untitled"
+              />
+            </div>
+            {error && <div className="save-name-error">{error}</div>}
+            <div className="save-name-actions">
+              <button
+                type="button"
+                className="save-name-cancel"
+                onClick={onClose}
+                disabled={saving}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="save-name-confirm"
+                disabled={saving}
+              >
+                {saving
+                  ? "Saving..."
+                  : target === "image"
+                    ? "Continue"
+                    : "Save"}
+              </button>
+            </div>
+          </form>
+        </>
+      )}
+    </CloudDialog>
   );
 };

@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { CloudUser, DrawingMeta, WorkspaceMeta } from "./cloudApi";
+import { CloudConfirmModal, CloudPromptModal } from "./CloudDialog";
 import "./CloudWorkspaceBar.scss";
 
-export type SyncStatus = "idle" | "saving" | "saved" | "error";
+export type SyncStatus = "idle" | "saving" | "saved" | "unsaved" | "error";
 
 export interface CloudWorkspaceBarProps {
   user: CloudUser;
@@ -11,17 +12,19 @@ export interface CloudWorkspaceBarProps {
   drawings: DrawingMeta[];
   activeDrawingId: string;
   syncStatus: SyncStatus;
-  onSelectWorkspace: (workspaceId: string) => void;
-  onCreateWorkspace: (name: string) => void;
-  onRenameWorkspace: (workspaceId: string, name: string) => void;
-  onDeleteWorkspace: (workspaceId: string) => void;
-  onSelectDrawing: (drawingId: string) => void;
-  onCreateDrawing: (title: string) => void;
-  onRenameDrawing: (drawingId: string, title: string) => void;
-  onDeleteDrawing: (drawingId: string) => void;
-  onManualSave: () => void;
+  onSelectWorkspace: (workspaceId: string) => void | Promise<void>;
+  onCreateWorkspace: (name: string) => void | Promise<void>;
+  onRenameWorkspace: (workspaceId: string, name: string) => void | Promise<void>;
+  onDeleteWorkspace: (workspaceId: string) => void | Promise<void>;
+  onSelectDrawing: (drawingId: string) => void | Promise<void>;
+  onCreateDrawing: (title: string) => void | Promise<void>;
+  onRenameDrawing: (drawingId: string, title: string) => void | Promise<void>;
+  onDeleteDrawing: (drawingId: string) => void | Promise<void>;
+  onManualSave: () => void | Promise<void>;
   onOpenLoadModal: () => void;
-  onLogout: () => void;
+  onOpenGroupManager?: () => void;
+  onError?: (message: string) => void;
+  onLogout: () => void | Promise<void>;
 }
 
 export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
@@ -41,6 +44,8 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
   onDeleteDrawing,
   onManualSave,
   onOpenLoadModal,
+  onOpenGroupManager,
+  onError,
   onLogout,
 }) => {
   const [openMenu, setOpenMenu] = useState<
@@ -48,17 +53,54 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
   >(null);
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [newDrawingTitle, setNewDrawingTitle] = useState("");
+  const [promptTarget, setPromptTarget] = useState<
+    | null
+    | { type: "rename_workspace"; id: string; title: string }
+    | { type: "rename_drawing"; id: string; title: string }
+  >(null);
+  const [confirmTarget, setConfirmTarget] = useState<
+    | null
+    | { type: "delete_workspace"; id: string; title: string }
+    | { type: "delete_drawing"; id: string; title: string }
+  >(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
+  const runAsync = useCallback(
+    (action: () => void | Promise<void>, fallbackMessage: string) => {
+      try {
+        Promise.resolve(action()).catch((err: any) => {
+          onError?.(err?.message || fallbackMessage);
+        });
+      } catch (err: any) {
+        onError?.(err?.message || fallbackMessage);
+      }
+    },
+    [onError],
+  );
+
   useEffect(() => {
+    if (!openMenu) {
+      return;
+    }
     const onDocClick = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpenMenu(null);
+      }
+    };
     document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
-  }, []);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [openMenu]);
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
   const activeDrawing = drawings.find((d) => d.id === activeDrawingId);
@@ -68,9 +110,11 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
       ? "Saving..."
       : syncStatus === "saved"
         ? "Saved"
-        : syncStatus === "error"
-          ? "Sync error"
-          : "Cloud";
+        : syncStatus === "unsaved"
+          ? "Unsaved"
+          : syncStatus === "error"
+            ? "Sync error"
+            : "Cloud";
 
   return (
     <div className="cloud-ws-bar" ref={rootRef}>
@@ -79,6 +123,8 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
         <button
           type="button"
           className="cloud-ws-btn"
+          aria-haspopup="menu"
+          aria-expanded={openMenu === "workspaces"}
           onClick={() =>
             setOpenMenu((prev) => (prev === "workspaces" ? null : "workspaces"))
           }
@@ -92,8 +138,22 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
         </button>
 
         {openMenu === "workspaces" && (
-          <div className="cloud-ws-popover">
-            <div className="cloud-ws-popover-header">Groups</div>
+          <div className="cloud-ws-popover" role="menu" aria-label="Groups">
+            <div className="cloud-ws-popover-header">
+              <span>Groups</span>
+              {onOpenGroupManager && (
+                <button
+                  type="button"
+                  className="cloud-ws-save-now"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenGroupManager();
+                  }}
+                >
+                  Manage...
+                </button>
+              )}
+            </div>
             <div className="cloud-ws-list">
               {workspaces.map((ws) => (
                 <div
@@ -106,21 +166,27 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
                     type="button"
                     className="cloud-ws-item-main"
                     onClick={() => {
-                      onSelectWorkspace(ws.id);
                       setOpenMenu(null);
+                      runAsync(
+                        () => onSelectWorkspace(ws.id),
+                        "Failed to switch group",
+                      );
                     }}
                   >
-                    {ws.name}
+                    <span>{ws.name}</span>
                   </button>
                   <button
                     type="button"
                     className="cloud-ws-icon-btn"
                     title="Rename group"
+                    aria-label={`Rename group ${ws.name}`}
                     onClick={() => {
-                      const next = window.prompt("Rename group:", ws.name);
-                      if (next && next.trim()) {
-                        onRenameWorkspace(ws.id, next.trim());
-                      }
+                      setOpenMenu(null);
+                      setPromptTarget({
+                        type: "rename_workspace",
+                        id: ws.id,
+                        title: ws.name,
+                      });
                     }}
                   >
                     ✎
@@ -130,14 +196,14 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
                       type="button"
                       className="cloud-ws-icon-btn is-danger"
                       title="Delete group"
+                      aria-label={`Delete group ${ws.name}`}
                       onClick={() => {
-                        if (
-                          window.confirm(
-                            `Delete group "${ws.name}" and all its drawings?`,
-                          )
-                        ) {
-                          onDeleteWorkspace(ws.id);
-                        }
+                        setOpenMenu(null);
+                        setConfirmTarget({
+                          type: "delete_workspace",
+                          id: ws.id,
+                          title: ws.name,
+                        });
                       }}
                     >
                       ✕
@@ -150,10 +216,14 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
               className="cloud-ws-create-form"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (newWorkspaceName.trim()) {
-                  onCreateWorkspace(newWorkspaceName.trim());
+                const trimmed = newWorkspaceName.trim();
+                if (trimmed) {
                   setNewWorkspaceName("");
                   setOpenMenu(null);
+                  runAsync(
+                    () => onCreateWorkspace(trimmed),
+                    "Failed to create group",
+                  );
                 }
               }}
             >
@@ -174,6 +244,8 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
         <button
           type="button"
           className="cloud-ws-btn"
+          aria-haspopup="menu"
+          aria-expanded={openMenu === "drawings"}
           onClick={() =>
             setOpenMenu((prev) => (prev === "drawings" ? null : "drawings"))
           }
@@ -187,7 +259,7 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
         </button>
 
         {openMenu === "drawings" && (
-          <div className="cloud-ws-popover">
+          <div className="cloud-ws-popover" role="menu" aria-label="Drawings">
             <div className="cloud-ws-popover-header">
               <span>Drawings ({drawings.length})</span>
               <div style={{ display: "inline-flex", gap: "8px" }}>
@@ -205,7 +277,7 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
                   type="button"
                   className="cloud-ws-save-now"
                   onClick={() => {
-                    void onManualSave();
+                    runAsync(onManualSave, "Failed to save drawing");
                   }}
                 >
                   Save
@@ -224,8 +296,11 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
                     type="button"
                     className="cloud-ws-item-main"
                     onClick={() => {
-                      onSelectDrawing(d.id);
                       setOpenMenu(null);
+                      runAsync(
+                        () => onSelectDrawing(d.id),
+                        "Failed to switch drawing",
+                      );
                     }}
                   >
                     <span>{d.title}</span>
@@ -235,11 +310,14 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
                     type="button"
                     className="cloud-ws-icon-btn"
                     title="Rename drawing"
+                    aria-label={`Rename drawing ${d.title}`}
                     onClick={() => {
-                      const next = window.prompt("Rename drawing:", d.title);
-                      if (next && next.trim()) {
-                        onRenameDrawing(d.id, next.trim());
-                      }
+                      setOpenMenu(null);
+                      setPromptTarget({
+                        type: "rename_drawing",
+                        id: d.id,
+                        title: d.title,
+                      });
                     }}
                   >
                     ✎
@@ -248,10 +326,14 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
                     type="button"
                     className="cloud-ws-icon-btn is-danger"
                     title="Delete drawing"
+                    aria-label={`Delete drawing ${d.title}`}
                     onClick={() => {
-                      if (window.confirm(`Delete drawing "${d.title}"?`)) {
-                        onDeleteDrawing(d.id);
-                      }
+                      setOpenMenu(null);
+                      setConfirmTarget({
+                        type: "delete_drawing",
+                        id: d.id,
+                        title: d.title,
+                      });
                     }}
                   >
                     ✕
@@ -264,9 +346,12 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
               onSubmit={(e) => {
                 e.preventDefault();
                 const title = newDrawingTitle.trim() || "Untitled";
-                onCreateDrawing(title);
                 setNewDrawingTitle("");
                 setOpenMenu(null);
+                runAsync(
+                  () => onCreateDrawing(title),
+                  "Failed to create drawing",
+                );
               }}
             >
               <input
@@ -286,6 +371,8 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
         <button
           type="button"
           className="cloud-ws-avatar-btn"
+          aria-haspopup="menu"
+          aria-expanded={openMenu === "user"}
           onClick={() =>
             setOpenMenu((prev) => (prev === "user" ? null : "user"))
           }
@@ -299,7 +386,11 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
         </button>
 
         {openMenu === "user" && (
-          <div className="cloud-ws-popover cloud-ws-popover--right">
+          <div
+            className="cloud-ws-popover cloud-ws-popover--right"
+            role="menu"
+            aria-label="Account"
+          >
             <div className="cloud-ws-user-info">
               <strong>{user.name}</strong>
               <span>{user.email}</span>
@@ -307,13 +398,82 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
             <button
               type="button"
               className="cloud-ws-logout-btn"
-              onClick={onLogout}
+              onClick={() => {
+                setOpenMenu(null);
+                runAsync(onLogout, "Failed to sign out");
+              }}
             >
               Sign out
             </button>
           </div>
         )}
       </div>
+
+      <CloudPromptModal
+        isOpen={promptTarget !== null}
+        title={
+          promptTarget?.type === "rename_workspace"
+            ? "Rename Group"
+            : "Rename Drawing"
+        }
+        initialValue={promptTarget?.title || ""}
+        placeholder={
+          promptTarget?.type === "rename_workspace"
+            ? "Group name..."
+            : "Drawing title..."
+        }
+        submitLabel="Rename"
+        onCancel={() => setPromptTarget(null)}
+        onSubmit={(nextTitle) => {
+          const current = promptTarget;
+          setPromptTarget(null);
+          if (!current) return;
+          if (current.type === "rename_workspace") {
+            runAsync(
+              () => onRenameWorkspace(current.id, nextTitle),
+              "Failed to rename group",
+            );
+          } else {
+            runAsync(
+              () => onRenameDrawing(current.id, nextTitle),
+              "Failed to rename drawing",
+            );
+          }
+        }}
+      />
+
+      <CloudConfirmModal
+        isOpen={confirmTarget !== null}
+        title={
+          confirmTarget?.type === "delete_workspace"
+            ? "Delete Group"
+            : "Delete Drawing"
+        }
+        message={
+          confirmTarget?.type === "delete_workspace"
+            ? `Delete group "${confirmTarget.title}" and all its drawings? This cannot be undone.`
+            : `Delete drawing "${confirmTarget?.title || ""}"? This cannot be undone.`
+        }
+        confirmLabel="Delete"
+        danger
+        onCancel={() => setConfirmTarget(null)}
+        onConfirm={() => {
+          const current = confirmTarget;
+          setConfirmTarget(null);
+          if (!current) return;
+          if (current.type === "delete_workspace") {
+            runAsync(
+              () => onDeleteWorkspace(current.id),
+              "Failed to delete group",
+            );
+          } else {
+            runAsync(
+              () => onDeleteDrawing(current.id),
+              "Failed to delete drawing",
+            );
+          }
+        }}
+      />
     </div>
   );
 };

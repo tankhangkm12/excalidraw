@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { CloudConfirmModal, CloudDialog } from "./CloudDialog";
 import {
   createMcpKey,
   listMcpKeys,
@@ -16,28 +17,46 @@ export const McpModal: React.FC<{
 }> = ({ isOpen, workspaces, onClose }) => {
   const [keys, setKeys] = useState<McpKeyMeta[]>([]);
   const [loading, setLoading] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [pendingRevokeId, setPendingRevokeId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [workspaceId, setWorkspaceId] = useState<string>("");
   const [created, setCreated] = useState<CreateMcpKeyResponse | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    return () => {
+      if (copyTimerRef.current) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setCreated(null);
+      setError(null);
+      setPendingRevokeId(null);
+      return;
+    }
+    if (workspaceId && !workspaces.some((w) => w.id === workspaceId)) {
+      setWorkspaceId("");
+    }
     setLoading(true);
     setError(null);
     listMcpKeys()
       .then((list) => setKeys(list))
-      .catch((err) => setError(err.message || "Failed to load MCP keys"))
+      .catch((err) => setError(err?.message || "Failed to load MCP keys"))
       .finally(() => setLoading(false));
-  }, [isOpen]);
-
-  if (!isOpen) {
-    return null;
-  }
+  }, [isOpen, workspaces, workspaceId]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creating) return;
+    setCreating(true);
     setError(null);
     try {
       const res = await createMcpKey(
@@ -48,14 +67,18 @@ export const McpModal: React.FC<{
       setKeys((prev) => [res.meta, ...prev]);
       setName("");
     } catch (err: any) {
-      setError(err.message || "Failed to create MCP key");
+      setError(err?.message || "Failed to create MCP key");
+    } finally {
+      setCreating(false);
     }
   };
 
-  const handleRevoke = async (keyId: string) => {
-    if (!window.confirm("Revoke this MCP key? Connected AI clients will lose access.")) {
-      return;
-    }
+  const confirmRevoke = async () => {
+    if (!pendingRevokeId) return;
+    const keyId = pendingRevokeId;
+    setPendingRevokeId(null);
+    setRevokingId(keyId);
+    setError(null);
     try {
       const next = await revokeMcpKey(keyId);
       setKeys(next);
@@ -63,7 +86,9 @@ export const McpModal: React.FC<{
         setCreated(null);
       }
     } catch (err: any) {
-      setError(err.message || "Failed to revoke key");
+      setError(err?.message || "Failed to revoke key");
+    } finally {
+      setRevokingId(null);
     }
   };
 
@@ -71,18 +96,30 @@ export const McpModal: React.FC<{
     try {
       await navigator.clipboard.writeText(text);
       setCopiedField(label);
-      setTimeout(() => setCopiedField(null), 2000);
+      if (copyTimerRef.current) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedField((cur) => (cur === label ? null : cur));
+      }, 2000);
     } catch {
-      // ignore
+      setError("Clipboard copy failed. Please copy the value manually.");
     }
   };
+
+  const bearerEndpoint = created
+    ? `${new URL(created.mcpUrl).origin}/api/mcp`
+    : "";
 
   const jsonSnippet = created
     ? JSON.stringify(
         {
           mcpServers: {
             "excalidraw-cloud": {
-              url: created.mcpUrl,
+              url: bearerEndpoint,
+              headers: {
+                Authorization: `Bearer ${created.rawToken}`,
+              },
             },
           },
         },
@@ -92,14 +129,17 @@ export const McpModal: React.FC<{
     : "";
 
   const cliSnippet = created
-    ? `claude mcp add --transport http excalidraw-cloud ${created.mcpUrl}`
+    ? `claude mcp add --transport http excalidraw-cloud "${bearerEndpoint}" --header "Authorization: Bearer ${created.rawToken}"`
     : "";
 
   return (
-    <div className="mcp-modal-backdrop" onMouseDown={onClose}>
-      <div
-        className="mcp-modal-card"
-        onMouseDown={(e) => e.stopPropagation()}
+    <>
+      <CloudDialog
+        isOpen={isOpen}
+        onClose={onClose}
+        backdropClassName="mcp-modal-backdrop"
+        cardClassName="mcp-modal-card"
+        ariaLabel="Personal Excalidraw MCP"
       >
         <div className="mcp-modal-header">
           <div>
@@ -127,11 +167,13 @@ export const McpModal: React.FC<{
             placeholder="MCP label (e.g. Antigravity / Claude)"
             value={name}
             onChange={(e) => setName(e.target.value)}
+            disabled={creating}
           />
           <select
             value={workspaceId}
             onChange={(e) => setWorkspaceId(e.target.value)}
             title="Group scope"
+            disabled={creating}
           >
             <option value="">All my groups</option>
             {workspaces.map((ws) => (
@@ -140,13 +182,16 @@ export const McpModal: React.FC<{
               </option>
             ))}
           </select>
-          <button type="submit">Create MCP</button>
+          <button type="submit" disabled={creating}>
+            {creating ? "Creating..." : "Create MCP"}
+          </button>
         </form>
 
         {created && (
           <div className="mcp-modal-created">
             <div className="mcp-modal-created-title">
-              Created "{created.meta.name}" — copy your private URL now (shown once):
+              Created "{created.meta.name}" — copy your private credentials now
+              (shown once):
             </div>
             <div className="mcp-modal-code-row">
               <code>{created.mcpUrl}</code>
@@ -159,7 +204,7 @@ export const McpModal: React.FC<{
             </div>
             <div className="mcp-modal-snippets">
               <div className="mcp-modal-snippet-head">
-                <span>JSON Config (`mcpServers`)</span>
+                <span>JSON Config (mcpServers with Bearer auth)</span>
                 <button
                   type="button"
                   onClick={() => copyText("json", jsonSnippet)}
@@ -203,21 +248,35 @@ export const McpModal: React.FC<{
                     <strong>{k.name}</strong>
                     <span>
                       {k.prefix} · {scopeName}
+                      {k.lastUsedAt
+                        ? ` · Used ${new Date(k.lastUsedAt).toLocaleDateString()}`
+                        : ""}
                     </span>
                   </div>
                   <button
                     type="button"
                     className="mcp-modal-revoke"
-                    onClick={() => handleRevoke(k.id)}
+                    disabled={revokingId === k.id}
+                    onClick={() => setPendingRevokeId(k.id)}
                   >
-                    Revoke
+                    {revokingId === k.id ? "Revoking..." : "Revoke"}
                   </button>
                 </div>
               );
             })
           )}
         </div>
-      </div>
-    </div>
+      </CloudDialog>
+
+      <CloudConfirmModal
+        isOpen={Boolean(pendingRevokeId)}
+        title="Revoke MCP key?"
+        message="Revoke this MCP key? Connected AI clients using it will immediately lose access."
+        confirmLabel="Revoke"
+        danger
+        onCancel={() => setPendingRevokeId(null)}
+        onConfirm={() => void confirmRevoke()}
+      />
+    </>
   );
 };

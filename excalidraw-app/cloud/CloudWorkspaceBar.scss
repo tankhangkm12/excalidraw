@@ -66,9 +66,29 @@
     color: #b45309;
   }
 
+  &.is-unsaved {
+    background: rgba(217, 119, 6, 0.14);
+    color: #b45309;
+  }
+
   &.is-error {
     background: rgba(220, 38, 38, 0.14);
     color: #dc2626;
+  }
+}
+
+:root.theme--dark .cloud-ws-sync {
+  &.is-saved {
+    color: #4ade80;
+  }
+
+  &.is-saving,
+  &.is-unsaved {
+    color: #fbbf24;
+  }
+
+  &.is-error {
+    color: #f87171;
   }
 }
 
@@ -195,7 +215,7 @@
 
   &:hover {
     opacity: 1;
-    background: rgba(0, 0, 0, 0.06);
+    background: rgba(128, 128, 150, 0.14);
   }
 
   &.is-danger:hover {

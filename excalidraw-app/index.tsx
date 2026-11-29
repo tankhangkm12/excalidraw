@@ -13,6 +13,11 @@ window.__EXCALIDRAW_SHA__ = import.meta.env.VITE_APP_GIT_SHA;
 
 const reloadOnceSafely = () => {
   try {
+    (window as any).__excalidrawFlushDraft?.();
+  } catch {
+    // ignore
+  }
+  try {
     const key = "excalidraw:chunk-reload-ts";
     const last = Number(sessionStorage.getItem(key) || "0");
     if (Date.now() - last > 10000) {

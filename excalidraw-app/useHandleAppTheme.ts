@@ -31,6 +31,7 @@ export const applyThemeToDocument = (resolved: Theme) => {
   const root = document.documentElement;
   root.classList.toggle("theme--dark", resolved === THEME.DARK);
   root.classList.toggle("theme--light", resolved === THEME.LIGHT);
+  root.classList.toggle("dark", resolved === THEME.DARK);
   root.dataset.theme = resolved;
 };
 
@@ -57,10 +58,24 @@ export const useHandleAppTheme = () => {
       mediaQuery?.addEventListener("change", handleChange);
     }
 
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEYS.LOCAL_STORAGE_THEME && e.newValue) {
+        if (
+          e.newValue === THEME.DARK ||
+          e.newValue === THEME.LIGHT ||
+          e.newValue === "system"
+        ) {
+          setAppTheme(e.newValue);
+        }
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+
     return () => {
       mediaQuery?.removeEventListener("change", handleChange);
+      window.removeEventListener("storage", handleStorage);
     };
-  }, [appTheme]);
+  }, [appTheme, setAppTheme]);
 
   useLayoutEffect(() => {
     try {

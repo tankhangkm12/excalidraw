@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { CloudConfirmModal, CloudDialog } from "./CloudDialog";
 import {
   getDrivePickerConfig,
   listDrawings,
@@ -55,6 +56,7 @@ function ensureGooglePickerLoaded(): Promise<void> {
         existing.addEventListener(
           "error",
           () => {
+            existing.remove();
             pickerApiPromise = null;
             reject(new Error("Failed to load Google API script."));
           },
@@ -67,6 +69,7 @@ function ensureGooglePickerLoaded(): Promise<void> {
       script.async = true;
       script.onload = finishLoad;
       script.onerror = () => {
+        script.remove();
         pickerApiPromise = null;
         reject(new Error("Failed to load Google API script."));
       };
@@ -113,8 +116,31 @@ export const LoadDrawingModal: React.FC<{
   const [importAsNew, setImportAsNew] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{
+    wsId: string;
+    drawing: DrawingMeta;
+  } | null>(null);
+
+  const requestIdRef = useRef(0);
+  const selectedWsRef = useRef(selectedWsId);
+  selectedWsRef.current = selectedWsId;
+
+  const popupCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    return () => {
+      popupCleanupRef.current?.();
+      popupCleanupRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      popupCleanupRef.current?.();
+      popupCleanupRef.current = null;
+      setPendingDelete(null);
+      return;
+    }
     if (activeWorkspaceId) {
       setSelectedWsId(activeWorkspaceId);
     }
@@ -132,21 +158,32 @@ export const LoadDrawingModal: React.FC<{
   const refreshCloudList = useCallback(
     async (wsId: string) => {
       if (!wsId) return;
+      const reqId = ++requestIdRef.current;
       const cached = getCachedDrawingsList(userId, wsId);
       if (cached) {
         setCloudDrawings(cached);
+        setLoadingCloud(false);
       } else {
+        setCloudDrawings([]);
         setLoadingCloud(true);
       }
       setError(null);
       try {
         const res = await listDrawings(wsId);
+        if (reqId !== requestIdRef.current || selectedWsRef.current !== wsId) {
+          return;
+        }
         setCloudDrawings(res.drawings);
         setCachedDrawingsList(userId, wsId, res.drawings);
       } catch (err: any) {
-        setError(err.message || "Failed to load cloud drawings");
+        if (reqId !== requestIdRef.current || selectedWsRef.current !== wsId) {
+          return;
+        }
+        setError(err?.message || "Failed to load cloud drawings");
       } finally {
-        setLoadingCloud(false);
+        if (reqId === requestIdRef.current) {
+          setLoadingCloud(false);
+        }
       }
     },
     [userId],
@@ -155,36 +192,9 @@ export const LoadDrawingModal: React.FC<{
   useEffect(() => {
     if (!isOpen) return;
     if (tab === "cloud" && selectedWsId) {
-      refreshCloudList(selectedWsId);
+      void refreshCloudList(selectedWsId);
     }
   }, [isOpen, tab, selectedWsId, refreshCloudList]);
-
-  if (!isOpen) {
-    return null;
-  }
-
-  const handleConnectDriveAndPick = () => {
-    const popup = window.open(
-      "/api/auth/google/drive?popup=1",
-      "excalidraw_google_drive",
-      "width=520,height=640",
-    );
-    if (!popup) {
-      window.location.href = "/api/auth/google/drive";
-      return;
-    }
-    const handler = (ev: MessageEvent) => {
-      if (ev.origin !== window.location.origin) return;
-      if (ev.data?.type === "excalidraw_drive_connected") {
-        window.removeEventListener("message", handler);
-        void handleOpenDrivePicker();
-      } else if (ev.data?.type === "excalidraw_drive_error") {
-        window.removeEventListener("message", handler);
-        setError(`Google Drive authorization failed: ${ev.data.error}`);
-      }
-    };
-    window.addEventListener("message", handler);
-  };
 
   const handleOpenDriveFile = async (file: { id: string }) => {
     setBusyId(file.id);
@@ -195,7 +205,7 @@ export const LoadDrawingModal: React.FC<{
       await onImportSceneContent(title, loaded.content, importAsNew);
       onClose();
     } catch (err: any) {
-      setError(err.message || "Failed to load file from Google Drive");
+      setError(err?.message || "Failed to load file from Google Drive");
     } finally {
       setBusyId(null);
     }
@@ -246,15 +256,78 @@ export const LoadDrawingModal: React.FC<{
     }
   };
 
-  const handleDeleteCard = async (wsId: string, d: DrawingMeta) => {
-    if (!window.confirm(`Delete "${d.title}"?`)) {
+  const handleConnectDriveAndPick = () => {
+    popupCleanupRef.current?.();
+    const popup = window.open(
+      "/api/auth/google/drive?popup=1",
+      "excalidraw_google_drive",
+      "width=520,height=640",
+    );
+    if (!popup) {
+      window.location.href = "/api/auth/google/drive";
       return;
     }
-    setBusyId(d.id);
+
+    const cleanup = () => {
+      window.removeEventListener("message", handler);
+      window.clearInterval(pollTimer);
+      window.clearTimeout(timeoutTimer);
+      if (popupCleanupRef.current === cleanup) {
+        popupCleanupRef.current = null;
+      }
+    };
+
+    const handler = (ev: MessageEvent) => {
+      if (ev.origin !== window.location.origin) return;
+      if (ev.data?.type === "excalidraw_drive_connected") {
+        cleanup();
+        void handleOpenDrivePicker();
+      } else if (ev.data?.type === "excalidraw_drive_error") {
+        cleanup();
+        setError(`Google Drive authorization failed: ${ev.data.error}`);
+      }
+    };
+
+    const pollTimer = window.setInterval(() => {
+      if (popup.closed) {
+        cleanup();
+      }
+    }, 500);
+
+    const timeoutTimer = window.setTimeout(() => {
+      cleanup();
+      setError("Google Drive authorization timed out.");
+    }, 5 * 60_000);
+
+    popupCleanupRef.current = cleanup;
+    window.addEventListener("message", handler);
+  };
+
+  const handleOpenCloudCard = async (wsId: string, drawingId: string) => {
+    if (busyId) return;
+    setBusyId(drawingId);
     setError(null);
     try {
-      const nextDrawings = await onDeletePageInWorkspace(wsId, d.id);
-      setCloudDrawings(nextDrawings);
+      await onSelectCloudDrawing(wsId, drawingId);
+      onClose();
+    } catch (err: any) {
+      setError(err?.message || "Failed to open drawing");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const confirmDeleteCard = async () => {
+    if (!pendingDelete) return;
+    const { wsId, drawing } = pendingDelete;
+    setPendingDelete(null);
+    setBusyId(drawing.id);
+    setError(null);
+    try {
+      const nextDrawings = await onDeletePageInWorkspace(wsId, drawing.id);
+      if (selectedWsRef.current === wsId) {
+        setCloudDrawings(nextDrawings);
+      }
     } catch (err: any) {
       setError(err?.message || "Failed to delete drawing");
     } finally {
@@ -263,10 +336,13 @@ export const LoadDrawingModal: React.FC<{
   };
 
   return (
-    <div className="load-modal-backdrop" onMouseDown={onClose}>
-      <div
-        className={`load-modal-card ${tab === "cloud" ? "is-wide" : ""}`}
-        onMouseDown={(e) => e.stopPropagation()}
+    <>
+      <CloudDialog
+        isOpen={isOpen}
+        onClose={onClose}
+        backdropClassName="load-modal-backdrop"
+        cardClassName={`load-modal-card ${tab === "cloud" ? "is-wide" : ""}`}
+        ariaLabel="Load Drawing"
       >
         <div className="load-modal-header">
           <div>
@@ -283,9 +359,11 @@ export const LoadDrawingModal: React.FC<{
           </button>
         </div>
 
-        <div className="load-modal-tabs">
+        <div className="load-modal-tabs" role="tablist">
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === "cloud"}
             className={tab === "cloud" ? "is-active" : ""}
             onClick={() => setTab("cloud")}
           >
@@ -293,6 +371,8 @@ export const LoadDrawingModal: React.FC<{
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === "drive"}
             className={tab === "drive" ? "is-active" : ""}
             onClick={() => setTab("drive")}
           >
@@ -300,6 +380,8 @@ export const LoadDrawingModal: React.FC<{
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === "disk"}
             className={tab === "disk" ? "is-active" : ""}
             onClick={() => setTab("disk")}
           >
@@ -345,14 +427,14 @@ export const LoadDrawingModal: React.FC<{
                   <div key={d.id} className="load-modal-cloud-card">
                     <div
                       className="load-modal-cloud-thumb"
-                      onClick={async () => {
-                        if (busyId) return;
-                        setBusyId(d.id);
-                        try {
-                          await onSelectCloudDrawing(selectedWsId, d.id);
-                          onClose();
-                        } finally {
-                          setBusyId(null);
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Open ${d.title}`}
+                      onClick={() => void handleOpenCloudCard(selectedWsId, d.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void handleOpenCloudCard(selectedWsId, d.id);
                         }
                       }}
                     >
@@ -374,15 +456,7 @@ export const LoadDrawingModal: React.FC<{
                         type="button"
                         className="load-modal-action"
                         disabled={busyId === d.id}
-                        onClick={async () => {
-                          setBusyId(d.id);
-                          try {
-                            await onSelectCloudDrawing(selectedWsId, d.id);
-                            onClose();
-                          } finally {
-                            setBusyId(null);
-                          }
-                        }}
+                        onClick={() => void handleOpenCloudCard(selectedWsId, d.id)}
                       >
                         {busyId === d.id ? "Opening..." : "Open"}
                       </button>
@@ -391,7 +465,9 @@ export const LoadDrawingModal: React.FC<{
                         className="load-modal-danger-btn"
                         disabled={busyId === d.id}
                         title="Delete drawing"
-                        onClick={() => handleDeleteCard(selectedWsId, d)}
+                        onClick={() =>
+                          setPendingDelete({ wsId: selectedWsId, drawing: d })
+                        }
                       >
                         Delete
                       </button>
@@ -424,7 +500,7 @@ export const LoadDrawingModal: React.FC<{
                   ? "Opening..."
                   : busyId
                     ? "Loading..."
-                    : "Google Drive"}
+                    : "Open from Google Drive..."}
               </button>
             </div>
           </div>
@@ -448,7 +524,17 @@ export const LoadDrawingModal: React.FC<{
             </button>
           </div>
         )}
-      </div>
-    </div>
+      </CloudDialog>
+
+      <CloudConfirmModal
+        isOpen={Boolean(pendingDelete)}
+        title="Delete drawing?"
+        message={`Delete "${pendingDelete?.drawing.title || "Untitled"}" permanently from Cloud storage?`}
+        confirmLabel="Delete"
+        danger
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => void confirmDeleteCard()}
+      />
+    </>
   );
 };

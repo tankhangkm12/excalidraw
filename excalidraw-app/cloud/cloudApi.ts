@@ -43,12 +43,16 @@ export interface CloudDrawingData {
 }
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (init?.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
   const resp = await fetch(url, {
     credentials: "include",
     ...init,
     headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
+      ...headers,
+      ...(init?.headers as Record<string, string> | undefined),
     },
   });
   if (!resp.ok) {
@@ -249,6 +253,7 @@ export interface McpKeyMeta {
   prefix: string;
   workspaceId: string | null;
   createdAt: string;
+  lastUsedAt?: string | null;
 }
 
 export interface CreateMcpKeyResponse {
