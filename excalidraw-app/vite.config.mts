@@ -386,7 +386,7 @@ export default defineConfig(({ mode }) => {
               urlPattern: new RegExp("(.chunk-.+|CodeMirrorEditor-.+)\\.js"),
               handler: "CacheFirst",
               options: {
-                cacheName: "chunk",
+                cacheName: "chunk-v2",
                 expiration: {
                   maxEntries: 50,
                   maxAgeSeconds: 60 * 60 * 24 * 90, // <== 90 days
@@ -397,7 +397,7 @@ export default defineConfig(({ mode }) => {
               urlPattern: new RegExp("/assets/[^/]+\\.js$"),
               handler: "CacheFirst",
               options: {
-                cacheName: "lazy-chunks",
+                cacheName: "lazy-chunks-v2",
                 expiration: {
                   maxEntries: 200,
                   maxAgeSeconds: 60 * 60 * 24 * 90, // <== 90 days

@@ -10,6 +10,34 @@ import ExcalidrawApp from "./App";
 performance.mark("excalidraw:app-start");
 
 window.__EXCALIDRAW_SHA__ = import.meta.env.VITE_APP_GIT_SHA;
+
+const reloadOnceSafely = () => {
+  try {
+    const key = "excalidraw:chunk-reload-ts";
+    const last = Number(sessionStorage.getItem(key) || "0");
+    if (Date.now() - last > 10000) {
+      sessionStorage.setItem(key, String(Date.now()));
+      window.location.reload();
+    }
+  } catch {
+    window.location.reload();
+  }
+};
+
+window.addEventListener("vite:preloadError", (event) => {
+  event.preventDefault();
+  reloadOnceSafely();
+});
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    const rootEl = document.getElementById("root");
+    if (!rootEl || rootEl.childElementCount === 0) {
+      reloadOnceSafely();
+    }
+  });
+}
+
 const rootElement = document.getElementById("root")!;
 const root = createRoot(rootElement);
 registerSW();

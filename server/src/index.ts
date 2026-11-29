@@ -1465,18 +1465,53 @@ async function main() {
       express.static(path.join(config.staticDir, "assets"), {
         maxAge: "1y",
         immutable: true,
+        fallthrough: false,
       }),
     );
     app.use(
       express.static(config.staticDir, {
         index: false,
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (
+            base === "index.html" ||
+            base === "sw.js" ||
+            base === "service-worker.js" ||
+            base === "registerSW.js" ||
+            base === "manifest.webmanifest"
+          ) {
+            res.setHeader(
+              "Cache-Control",
+              "no-cache, no-store, must-revalidate",
+            );
+          }
+        },
       }),
+    );
+    app.use(
+      "/assets",
+      (
+        err: any,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        res.status(err?.status || 404).end();
+      },
     );
     app.get("/{*splat}", (req, res, next) => {
       if (req.path.startsWith("/api/")) {
         next();
         return;
       }
+      if (
+        req.path.startsWith("/assets/") ||
+        /\.(js|css|map|woff2|png|svg|ico|webp|json|wasm)$/i.test(req.path)
+      ) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
       res.sendFile(path.join(config.staticDir, "index.html"));
     });
   }
