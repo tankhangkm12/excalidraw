@@ -795,6 +795,160 @@ export class WorkspaceStorage {
     return { ok: true, index };
   }
 
+  async moveDrawing(
+    userId: string,
+    sourceWorkspaceId: string,
+    drawingId: string,
+    targetWorkspaceId: string,
+  ): Promise<
+    | {
+        ok: true;
+        drawing: DrawingMeta;
+        sourceWorkspaceId: string;
+        targetWorkspaceId: string;
+        sourceDrawings: DrawingMeta[];
+        targetDrawings: DrawingMeta[];
+      }
+    | { ok: false; reason: string }
+  > {
+    if (sourceWorkspaceId === targetWorkspaceId) {
+      return { ok: false, reason: "Source and target workspaces are the same" };
+    }
+    const wsIndex = await this.ensureWorkspaces(userId);
+    const sourceWs = wsIndex.workspaces.find((w) => w.id === sourceWorkspaceId);
+    const targetWs = wsIndex.workspaces.find((w) => w.id === targetWorkspaceId);
+    if (!sourceWs || !targetWs) {
+      return { ok: false, reason: "Source or target workspace not found" };
+    }
+
+    const sourceData = await this.getDrawing(userId, sourceWorkspaceId, drawingId);
+    if (!sourceData) {
+      return { ok: false, reason: "Drawing not found" };
+    }
+    const targetIndex =
+      (await this.listDrawings(userId, targetWorkspaceId)) ??
+      (await this.ensureDrawingsIndex(userId, targetWorkspaceId));
+
+    const destDrawingId = targetIndex.drawings.some((d) => d.id === drawingId)
+      ? newId("dwg")
+      : drawingId;
+
+    await Promise.all(
+      Object.entries(sourceData.files).map(([fileId, fileData]) =>
+        this.putJson(this.fileKey(userId, targetWorkspaceId, fileId), fileData),
+      ),
+    );
+
+    const now = new Date().toISOString();
+    await this.putJson(
+      this.sceneKey(userId, targetWorkspaceId, destDrawingId),
+      {
+        ...sourceData.scene,
+        updatedAt: now,
+      } satisfies StoredScene,
+      "application/vnd.excalidraw+json",
+    );
+
+    const preview = await this.getJson<{
+      contentType?: string;
+      dataBase64?: string;
+    }>(this.previewKey(userId, sourceWorkspaceId, drawingId));
+    if (preview?.contentType && preview?.dataBase64) {
+      await this.putJson(
+        this.previewKey(userId, targetWorkspaceId, destDrawingId),
+        preview,
+      );
+    }
+
+    const movedMeta: DrawingMeta = {
+      ...sourceData.meta,
+      id: destDrawingId,
+      updatedAt: now,
+    };
+    targetIndex.drawings.unshift(movedMeta);
+    await this.putJson(
+      this.drawingsIndexKey(userId, targetWorkspaceId),
+      targetIndex,
+    );
+
+    const delRes = await this.deleteDrawing(userId, sourceWorkspaceId, drawingId);
+    const sourceDrawings = delRes.ok ? delRes.index.drawings : [];
+
+    // Keep single-page share records aligned with the moved drawing's new workspace
+    const shares = await this.listShares(userId);
+    let sharesDirty = false;
+    for (const s of shares) {
+      if (
+        s.scope === "drawing" &&
+        s.workspaceId === sourceWorkspaceId &&
+        s.drawingId === drawingId
+      ) {
+        s.workspaceId = targetWorkspaceId;
+        s.workspaceName = targetWs.name;
+        s.drawingId = destDrawingId;
+        s.updatedAt = now;
+        sharesDirty = true;
+        await this.putJson(this.shareRecordKey(s.id), s);
+      }
+    }
+    if (sharesDirty) {
+      await this.putJson(this.sharesIndexKey(userId), {
+        shares,
+      } satisfies SharesIndex);
+    }
+
+    return {
+      ok: true,
+      drawing: movedMeta,
+      sourceWorkspaceId,
+      targetWorkspaceId,
+      sourceDrawings,
+      targetDrawings: targetIndex.drawings,
+    };
+  }
+
+  async duplicateDrawing(
+    userId: string,
+    sourceWorkspaceId: string,
+    drawingId: string,
+    opts?: { targetWorkspaceId?: string; title?: string },
+  ): Promise<
+    | { ok: true; workspaceId: string; drawing: DrawingMeta }
+    | { ok: false; reason: string }
+  > {
+    const destWsId = opts?.targetWorkspaceId || sourceWorkspaceId;
+    if (!(await this.verifyWorkspaceOwnership(userId, destWsId))) {
+      return { ok: false, reason: "Target workspace not found" };
+    }
+    const sourceData = await this.getDrawing(userId, sourceWorkspaceId, drawingId);
+    if (!sourceData) {
+      return { ok: false, reason: "Drawing not found" };
+    }
+    const title =
+      (opts?.title ?? "").trim().slice(0, 120) ||
+      `${sourceData.meta.title} (Copy)`.slice(0, 120);
+
+    const created = await this.createDrawing(userId, destWsId, {
+      title,
+      elements: sourceData.scene.elements,
+      appState: sourceData.scene.appState,
+      files: sourceData.files,
+    });
+    if (!created) {
+      return { ok: false, reason: "Failed to duplicate drawing" };
+    }
+
+    const preview = await this.getJson<{
+      contentType?: string;
+      dataBase64?: string;
+    }>(this.previewKey(userId, sourceWorkspaceId, drawingId));
+    if (preview?.contentType && preview?.dataBase64) {
+      await this.putJson(this.previewKey(userId, destWsId, created.id), preview);
+    }
+
+    return { ok: true, workspaceId: destWsId, drawing: created };
+  }
+
   private mcpKeysIndexKey(userId: string): string {
     return `${this.userPrefix(userId)}/mcp-keys.json`;
   }

@@ -934,6 +934,74 @@ async function main() {
     },
   );
 
+  app.post(
+    "/api/workspaces/:workspaceId/drawings/:drawingId/move",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const wsId = sanitizeId(String(req.params.workspaceId ?? ""));
+        const drawingId = sanitizeId(String(req.params.drawingId ?? ""));
+        const targetWorkspaceId = sanitizeId(
+          String(req.body?.targetWorkspaceId ?? ""),
+        );
+        if (!wsId || !drawingId || !targetWorkspaceId) {
+          res.status(400).json({ error: "Invalid workspace or drawing ID" });
+          return;
+        }
+        const result = await storage.moveDrawing(
+          req.user!.id,
+          wsId,
+          drawingId,
+          targetWorkspaceId,
+        );
+        if (!result.ok) {
+          res.status(400).json({ error: result.reason });
+          return;
+        }
+        res.json(result);
+      } catch (err) {
+        console.error("POST /drawing/move error:", err);
+        res.status(500).json({ error: "Failed to move drawing" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/workspaces/:workspaceId/drawings/:drawingId/duplicate",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const wsId = sanitizeId(String(req.params.workspaceId ?? ""));
+        const drawingId = sanitizeId(String(req.params.drawingId ?? ""));
+        const targetWorkspaceId =
+          typeof req.body?.targetWorkspaceId === "string" &&
+          req.body.targetWorkspaceId
+            ? sanitizeId(req.body.targetWorkspaceId) ?? undefined
+            : undefined;
+        const title =
+          typeof req.body?.title === "string" ? req.body.title : undefined;
+        if (!wsId || !drawingId) {
+          res.status(400).json({ error: "Invalid ID" });
+          return;
+        }
+        const result = await storage.duplicateDrawing(
+          req.user!.id,
+          wsId,
+          drawingId,
+          { targetWorkspaceId, title },
+        );
+        if (!result.ok) {
+          res.status(400).json({ error: result.reason });
+          return;
+        }
+        res.status(201).json(result);
+      } catch (err) {
+        console.error("POST /drawing/duplicate error:", err);
+        res.status(500).json({ error: "Failed to duplicate drawing" });
+      }
+    },
+  );
+
   // ===========================================================================
   // Granular Sharing endpoints (Workspace / Page, Public / Invited Emails)
   // ===========================================================================

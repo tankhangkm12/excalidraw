@@ -33,8 +33,8 @@ Thanks for calling read_me! Do NOT call it again in this conversation.
 
 ## Core Tools
 1. **create_view**: Stream and preview an interactive Excalidraw diagram directly in chat (returns \`checkpointId\`).
-2. **Workspaces**: \`list_workspaces\`, \`create_workspace\`, \`rename_workspace\`, \`delete_workspace\`.
-3. **Drawings**: \`list_drawings\`, \`get_drawing\`, \`save_drawing\`, \`save_from_checkpoint\`, \`patch_drawing\`, \`rename_drawing\`, \`delete_drawing\`.
+2. **Workspaces**: \`list_workspaces\`, \`create_workspace\`, \`rename_workspace\`, \`switch_workspace\`, \`delete_workspace\`.
+3. **Drawings**: \`list_drawings\`, \`get_drawing\`, \`save_drawing\`, \`save_from_checkpoint\`, \`patch_drawing\`, \`rename_drawing\`, \`duplicate_drawing\`, \`move_drawing\`, \`delete_drawing\`.
 4. **Sharing**: \`list_shares\`, \`create_share\`, \`update_share\`, \`revoke_share\` (Single Page or Entire Workspace; Public link or Invited Google emails; View or Edit).
 
 ## Color Palette
@@ -312,6 +312,25 @@ export function createUserMcpServer(
       const res = await storage.deleteWorkspace(userId, safeWs);
       if (!res.ok) return errResult(res.reason);
       return jsonResult(res.index);
+    },
+  );
+
+  server.registerTool(
+    "switch_workspace",
+    {
+      description: "Set one of the user's cloud workspaces as active.",
+      inputSchema: z.object({
+        workspaceId: z.string().describe("Workspace ID to mark active."),
+      }),
+    },
+    async ({ workspaceId }): Promise<CallToolResult> => {
+      const target = await resolveTargetWorkspace(workspaceId);
+      if (!target.ok) return errResult(target.error);
+      const index = await storage.updateWorkspace(userId, target.workspaceId, {
+        setActive: true,
+      });
+      if (!index) return errResult("Workspace not found");
+      return jsonResult(index);
     },
   );
 
@@ -599,7 +618,7 @@ export function createUserMcpServer(
     "delete_drawing",
     {
       description:
-        "Delete a drawing/page from a cloud workspace (cannot delete the last drawing).",
+        "Delete a drawing/page from a cloud workspace (auto-creates a blank Untitled page if deleting the last one).",
       inputSchema: z.object({
         workspaceId: z.string().optional(),
         drawingId: z.string(),
@@ -617,6 +636,92 @@ export function createUserMcpServer(
       );
       if (!res.ok) return errResult(res.reason);
       return jsonResult({ workspaceId: target.workspaceId, ...res.index });
+    },
+  );
+
+  server.registerTool(
+    "move_drawing",
+    {
+      description:
+        "Move a drawing/page (including attached images, preview, and single-page share links) to another workspace.",
+      inputSchema: z.object({
+        sourceWorkspaceId: z
+          .string()
+          .optional()
+          .describe("Source workspace ID (defaults to active workspace)."),
+        drawingId: z.string().describe("Drawing ID to move."),
+        targetWorkspaceId: z.string().describe("Destination workspace ID."),
+      }),
+    },
+    async ({
+      sourceWorkspaceId,
+      drawingId,
+      targetWorkspaceId,
+    }): Promise<CallToolResult> => {
+      if (boundWorkspaceId) {
+        return errResult(
+          "Cannot move drawings between workspaces using a single-workspace scoped MCP token.",
+        );
+      }
+      const src = await resolveTargetWorkspace(sourceWorkspaceId);
+      if (!src.ok) return errResult(src.error);
+      const safeDwg = sanitizeId(drawingId);
+      const safeTargetWs = sanitizeId(targetWorkspaceId);
+      if (!safeDwg || !safeTargetWs) {
+        return errResult("Invalid drawingId or targetWorkspaceId");
+      }
+      const res = await storage.moveDrawing(
+        userId,
+        src.workspaceId,
+        safeDwg,
+        safeTargetWs,
+      );
+      if (!res.ok) return errResult(res.reason);
+      return jsonResult(res);
+    },
+  );
+
+  server.registerTool(
+    "duplicate_drawing",
+    {
+      description:
+        "Duplicate an existing drawing/page in the same workspace or into another workspace.",
+      inputSchema: z.object({
+        workspaceId: z.string().optional(),
+        drawingId: z.string().describe("Drawing ID to duplicate."),
+        targetWorkspaceId: z
+          .string()
+          .optional()
+          .describe("Destination workspace ID (defaults to source workspace)."),
+        title: z.string().optional().describe("Optional title for the copy."),
+      }),
+    },
+    async ({
+      workspaceId,
+      drawingId,
+      targetWorkspaceId,
+      title,
+    }): Promise<CallToolResult> => {
+      const src = await resolveTargetWorkspace(workspaceId);
+      if (!src.ok) return errResult(src.error);
+      const safeDwg = sanitizeId(drawingId);
+      if (!safeDwg) return errResult("Invalid drawingId");
+      let destWsId: string | undefined;
+      if (targetWorkspaceId) {
+        if (boundWorkspaceId && sanitizeId(targetWorkspaceId) !== boundWorkspaceId) {
+          return errResult(
+            `This MCP token is scoped strictly to workspace "${boundWorkspaceId}".`,
+          );
+        }
+        destWsId = sanitizeId(targetWorkspaceId) ?? undefined;
+        if (!destWsId) return errResult("Invalid targetWorkspaceId");
+      }
+      const res = await storage.duplicateDrawing(userId, src.workspaceId, safeDwg, {
+        targetWorkspaceId: destWsId,
+        title,
+      });
+      if (!res.ok) return errResult(res.reason);
+      return jsonResult(res);
     },
   );
 

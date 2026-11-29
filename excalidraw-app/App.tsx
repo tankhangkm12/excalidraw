@@ -161,11 +161,13 @@ import {
   createWorkspace,
   deleteDrawing,
   deleteWorkspace,
+  duplicateDrawing,
   fetchMe,
   getDrawing,
   listDrawings,
   listWorkspaces,
   logout,
+  moveDrawing,
   renameDrawing,
   saveDrawing,
   saveToGoogleDrive,
@@ -851,21 +853,24 @@ const ExcalidrawWrapper = ({
       cacheCurrentDrawingLocally();
       const { index, workspace } = await createWorkspace(name);
       setWorkspaces(index.workspaces);
+      setCachedWorkspaces(user.id, index);
       const dwgs = await listDrawings(workspace.id);
       setDrawings(dwgs.drawings);
+      setCachedDrawingsList(user.id, workspace.id, dwgs.drawings);
       if (dwgs.drawings[0]) {
         await openCloudDrawing(workspace.id, dwgs.drawings[0].id);
       }
     },
-    [cacheCurrentDrawingLocally, openCloudDrawing],
+    [cacheCurrentDrawingLocally, openCloudDrawing, user.id],
   );
 
   const handleRenameWorkspace = useCallback(
     async (workspaceId: string, name: string) => {
       const index = await updateWorkspace(workspaceId, { name });
       setWorkspaces(index.workspaces);
+      setCachedWorkspaces(user.id, index);
     },
-    [],
+    [user.id],
   );
 
   const handleDeleteWorkspace = useCallback(
@@ -873,18 +878,20 @@ const ExcalidrawWrapper = ({
       cacheCurrentDrawingLocally();
       const index = await deleteWorkspace(workspaceId);
       setWorkspaces(index.workspaces);
+      setCachedWorkspaces(user.id, index);
       if (workspaceId === activeWorkspaceId) {
         const nextWsId = index.activeWorkspaceId || index.workspaces[0]?.id;
         if (nextWsId) {
           const dwgs = await listDrawings(nextWsId);
           setDrawings(dwgs.drawings);
+          setCachedDrawingsList(user.id, nextWsId, dwgs.drawings);
           if (dwgs.drawings[0]) {
             await openCloudDrawing(nextWsId, dwgs.drawings[0].id);
           }
         }
       }
     },
-    [activeWorkspaceId, cacheCurrentDrawingLocally, openCloudDrawing],
+    [activeWorkspaceId, cacheCurrentDrawingLocally, openCloudDrawing, user.id],
   );
 
   const handleSelectDrawing = useCallback(
@@ -950,6 +957,117 @@ const ExcalidrawWrapper = ({
       }
     },
     [activeDrawingId, activeWorkspaceId, openCloudDrawing, user.id],
+  );
+
+  const handleCreatePageInWorkspace = useCallback(
+    async (workspaceId: string, title: string) => {
+      const created = await createDrawing(workspaceId, title);
+      const cached = getCachedDrawingsList(user.id, workspaceId) || [];
+      const next = [created, ...cached.filter((d) => d.id !== created.id)];
+      setCachedDrawingsList(user.id, workspaceId, next);
+      if (workspaceId === activeWorkspaceId) {
+        setDrawings((prev) => [created, ...prev.filter((d) => d.id !== created.id)]);
+      }
+      return created;
+    },
+    [activeWorkspaceId, user.id],
+  );
+
+  const handleRenamePageInWorkspace = useCallback(
+    async (workspaceId: string, drawingId: string, title: string) => {
+      const updated = await renameDrawing(workspaceId, drawingId, title);
+      const cached = getCachedDrawingsList(user.id, workspaceId);
+      if (cached) {
+        setCachedDrawingsList(
+          user.id,
+          workspaceId,
+          cached.map((d) => (d.id === updated.id ? updated : d)),
+        );
+      }
+      if (workspaceId === activeWorkspaceId) {
+        setDrawings((prev) =>
+          prev.map((d) => (d.id === updated.id ? updated : d)),
+        );
+      }
+      if (
+        workspaceId === activeWorkspaceId &&
+        drawingId === activeDrawingId &&
+        excalidrawAPI
+      ) {
+        excalidrawAPI.updateScene({
+          appState: { name: updated.title },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+      }
+    },
+    [activeDrawingId, activeWorkspaceId, excalidrawAPI, user.id],
+  );
+
+  const handleDeletePageInWorkspace = useCallback(
+    async (workspaceId: string, drawingId: string) => {
+      dirtyLocalTargetsRef.current.delete(`${workspaceId}:${drawingId}`);
+      deleteCachedDrawing(user.id, workspaceId, drawingId);
+      const index = await deleteDrawing(workspaceId, drawingId);
+      setCachedDrawingsList(user.id, workspaceId, index.drawings);
+      if (workspaceId === activeWorkspaceId) {
+        setDrawings(index.drawings);
+        if (drawingId === activeDrawingId && index.drawings[0]) {
+          await openCloudDrawing(workspaceId, index.drawings[0].id);
+        }
+      }
+      return index.drawings;
+    },
+    [activeDrawingId, activeWorkspaceId, openCloudDrawing, user.id],
+  );
+
+  const handleMovePageBetweenWorkspaces = useCallback(
+    async (
+      sourceWorkspaceId: string,
+      drawingId: string,
+      targetWorkspaceId: string,
+    ) => {
+      dirtyLocalTargetsRef.current.delete(`${sourceWorkspaceId}:${drawingId}`);
+      deleteCachedDrawing(user.id, sourceWorkspaceId, drawingId);
+      const res = await moveDrawing(
+        sourceWorkspaceId,
+        drawingId,
+        targetWorkspaceId,
+      );
+      setCachedDrawingsList(user.id, sourceWorkspaceId, res.sourceDrawings);
+      setCachedDrawingsList(user.id, targetWorkspaceId, res.targetDrawings);
+
+      if (sourceWorkspaceId === activeWorkspaceId) {
+        setDrawings(res.sourceDrawings);
+        if (drawingId === activeDrawingId && res.sourceDrawings[0]) {
+          await openCloudDrawing(sourceWorkspaceId, res.sourceDrawings[0].id);
+        }
+      } else if (targetWorkspaceId === activeWorkspaceId) {
+        setDrawings(res.targetDrawings);
+      }
+
+      return {
+        sourceDrawings: res.sourceDrawings,
+        targetDrawings: res.targetDrawings,
+      };
+    },
+    [activeDrawingId, activeWorkspaceId, openCloudDrawing, user.id],
+  );
+
+  const handleDuplicatePageInWorkspace = useCallback(
+    async (workspaceId: string, drawingId: string) => {
+      const res = await duplicateDrawing(workspaceId, drawingId);
+      const cached = getCachedDrawingsList(user.id, workspaceId) || [];
+      const next = [res.drawing, ...cached.filter((d) => d.id !== res.drawing.id)];
+      setCachedDrawingsList(user.id, workspaceId, next);
+      if (workspaceId === activeWorkspaceId) {
+        setDrawings((prev) => [
+          res.drawing,
+          ...prev.filter((d) => d.id !== res.drawing.id),
+        ]);
+      }
+      return res.drawing;
+    },
+    [activeWorkspaceId, user.id],
   );
 
   const handleManualSave = useCallback(
@@ -2058,6 +2176,15 @@ const ExcalidrawWrapper = ({
         onClose={() => setIsLoadModalOpen(false)}
         onLoadFromDisk={() => fileInputRef.current?.click()}
         onSelectCloudDrawing={handleSelectAnyCloudDrawing}
+        onCreateWorkspace={handleCreateWorkspace}
+        onRenameWorkspace={handleRenameWorkspace}
+        onDeleteWorkspace={handleDeleteWorkspace}
+        onSwitchWorkspace={handleSelectWorkspace}
+        onCreatePageInWorkspace={handleCreatePageInWorkspace}
+        onRenamePageInWorkspace={handleRenamePageInWorkspace}
+        onDeletePageInWorkspace={handleDeletePageInWorkspace}
+        onMovePageBetweenWorkspaces={handleMovePageBetweenWorkspaces}
+        onDuplicatePageInWorkspace={handleDuplicatePageInWorkspace}
         onImportSceneContent={handleImportSceneContent}
       />
       <McpModal

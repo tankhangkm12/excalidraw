@@ -208,6 +208,41 @@ export async function deleteDrawing(
   );
 }
 
+export async function moveDrawing(
+  sourceWorkspaceId: string,
+  drawingId: string,
+  targetWorkspaceId: string,
+): Promise<{
+  ok: true;
+  drawing: DrawingMeta;
+  sourceWorkspaceId: string;
+  targetWorkspaceId: string;
+  sourceDrawings: DrawingMeta[];
+  targetDrawings: DrawingMeta[];
+}> {
+  return apiJson(
+    `/api/workspaces/${encodeURIComponent(sourceWorkspaceId)}/drawings/${encodeURIComponent(drawingId)}/move`,
+    {
+      method: "POST",
+      body: JSON.stringify({ targetWorkspaceId }),
+    },
+  );
+}
+
+export async function duplicateDrawing(
+  workspaceId: string,
+  drawingId: string,
+  opts?: { targetWorkspaceId?: string; title?: string },
+): Promise<{ ok: true; workspaceId: string; drawing: DrawingMeta }> {
+  return apiJson(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/drawings/${encodeURIComponent(drawingId)}/duplicate`,
+    {
+      method: "POST",
+      body: JSON.stringify(opts ?? {}),
+    },
+  );
+}
+
 export interface McpKeyMeta {
   id: string;
   name: string;
