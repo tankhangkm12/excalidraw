@@ -10,11 +10,9 @@
   font-family: Assistant, system-ui, -apple-system, sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  .cloud-login-backdrop {
-    background: radial-gradient(circle at top, #1f1e2e 0%, #121215 100%);
-    color: #f3f3f7;
-  }
+:root.theme--dark .cloud-login-backdrop {
+  background: radial-gradient(circle at top, #1f1e2e 0%, #121215 100%);
+  color: #f3f3f7;
 }
 
 .cloud-login-card {
@@ -28,12 +26,10 @@
   text-align: center;
 }
 
-@media (prefers-color-scheme: dark) {
-  .cloud-login-card {
-    background: #1b1b22;
-    border-color: #2e2e3a;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
-  }
+:root.theme--dark .cloud-login-card {
+  background: #1b1b22;
+  border-color: #2e2e3a;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
 }
 
 .cloud-login-logo {

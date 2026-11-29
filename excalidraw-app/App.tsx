@@ -141,6 +141,7 @@ import {
   PENDING_SHARE_STORAGE_KEY,
   SharedViewer,
 } from "./cloud/SharedViewer";
+import { generateDrawingThumbnail } from "./cloud/thumbnail";
 import {
   clearMemoryCache,
   deleteCachedDrawing,
@@ -978,11 +979,17 @@ const ExcalidrawWrapper = ({
           gridModeEnabled: appState.gridModeEnabled,
           name: targetTitle,
         };
+        const thumbnailDataUrl = await generateDrawingThumbnail(
+          elements,
+          appStatePatch,
+          files,
+        );
         const updated = await saveDrawing(workspaceId, drawingId, {
           title: targetTitle,
           elements,
           appState: appStatePatch,
           files: Object.keys(unsavedFiles).length ? unsavedFiles : undefined,
+          thumbnailDataUrl,
         });
         for (const fileId of Object.keys(unsavedFiles)) {
           savedFileIdsRef.current.add(fileId);
@@ -1201,11 +1208,17 @@ const ExcalidrawWrapper = ({
           setCachedDrawingsList(user.id, activeWorkspaceId, next);
           return next;
         });
+        const thumbnailDataUrl = await generateDrawingThumbnail(
+          restoredElements,
+          restoredAppState,
+          filesMap,
+        );
         const savedMeta = await saveDrawing(activeWorkspaceId, created.id, {
           title,
           elements: restoredElements,
           appState: restoredAppState,
           files: Object.keys(filesMap).length ? filesMap : undefined,
+          thumbnailDataUrl,
         });
         setCachedDrawing(user.id, activeWorkspaceId, created.id, {
           meta: savedMeta,
@@ -2076,6 +2089,7 @@ const ExcalidrawWrapper = ({
 };
 
 const ExcalidrawApp = () => {
+  useHandleAppTheme();
   const shareParam = useMemo(
     () => new URLSearchParams(window.location.search).get("share")?.trim() || "",
     [],

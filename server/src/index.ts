@@ -608,6 +608,7 @@ async function main() {
       storage,
       record.userId,
       record.workspaceId,
+      getBaseUrl(req, config.publicUrl),
     );
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -828,6 +829,10 @@ async function main() {
             req.body?.files && typeof req.body.files === "object"
               ? req.body.files
               : undefined,
+          thumbnailDataUrl:
+            typeof req.body?.thumbnailDataUrl === "string"
+              ? req.body.thumbnailDataUrl
+              : undefined,
         });
         if (!meta) {
           res.status(404).json({ error: "Drawing not found" });
@@ -837,6 +842,36 @@ async function main() {
       } catch (err) {
         console.error("PUT /drawing error:", err);
         res.status(500).json({ error: "Failed to save drawing" });
+      }
+    },
+  );
+
+  app.get(
+    "/api/workspaces/:workspaceId/drawings/:drawingId/preview",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const wsId = sanitizeId(String(req.params.workspaceId ?? ""));
+        const drawingId = sanitizeId(String(req.params.drawingId ?? ""));
+        if (!wsId || !drawingId) {
+          res.status(400).json({ error: "Invalid ID" });
+          return;
+        }
+        const preview = await storage.getDrawingPreview(
+          req.user!.id,
+          wsId,
+          drawingId,
+        );
+        if (!preview) {
+          res.status(404).json({ error: "Drawing not found" });
+          return;
+        }
+        res.setHeader("Content-Type", preview.contentType);
+        res.setHeader("Cache-Control", "private, max-age=30");
+        res.send(preview.body);
+      } catch (err) {
+        console.error("GET /preview error:", err);
+        res.status(500).json({ error: "Failed to load drawing preview" });
       }
     },
   );

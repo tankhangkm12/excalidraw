@@ -170,6 +170,7 @@ export async function saveDrawing(
     elements: readonly any[];
     appState?: Record<string, any>;
     files?: Record<string, any>;
+    thumbnailDataUrl?: string;
   },
 ): Promise<DrawingMeta> {
   return apiJson<DrawingMeta>(
@@ -415,6 +416,7 @@ export async function saveSharedDrawing(
     elements: readonly any[];
     appState?: Record<string, any>;
     files?: Record<string, any>;
+    thumbnailDataUrl?: string;
   },
 ): Promise<DrawingMeta> {
   return apiJson<DrawingMeta>(

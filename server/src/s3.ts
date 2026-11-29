@@ -96,6 +96,112 @@ export interface SharesIndex {
   shares: ShareRecord[];
 }
 
+function escXml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function renderFallbackPreviewSvg(scene: StoredScene | null): string {
+  const bg =
+    typeof scene?.appState?.viewBackgroundColor === "string" &&
+    scene.appState.viewBackgroundColor
+      ? scene.appState.viewBackgroundColor
+      : "#ffffff";
+  const els = (scene?.elements ?? []).filter(
+    (e: any) => e && !e.isDeleted && typeof e.x === "number" && typeof e.y === "number",
+  ) as Array<any>;
+
+  if (els.length === 0) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><rect width="320" height="180" fill="${escXml(bg)}"/><text x="160" y="95" text-anchor="middle" font-family="system-ui,sans-serif" font-size="14" fill="#9ca3af">Empty drawing</text></svg>`;
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const el of els) {
+    const x = Number(el.x) || 0;
+    const y = Number(el.y) || 0;
+    const w = Number(el.width) || 0;
+    const h = Number(el.height) || 0;
+    const x1 = Math.min(x, x + w);
+    const x2 = Math.max(x, x + w);
+    const y1 = Math.min(y, y + h);
+    const y2 = Math.max(y, y + h);
+    if (x1 < minX) minX = x1;
+    if (y1 < minY) minY = y1;
+    if (x2 > maxX) maxX = x2;
+    if (y2 > maxY) maxY = y2;
+  }
+
+  const pad = 28;
+  const vx = minX - pad;
+  const vy = minY - pad;
+  const vw = Math.max(120, maxX - minX + pad * 2);
+  const vh = Math.max(80, maxY - minY + pad * 2);
+
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx.toFixed(1)} ${vy.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}">`,
+    `<rect x="${vx.toFixed(1)}" y="${vy.toFixed(1)}" width="${vw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${escXml(bg)}"/>`,
+  ];
+
+  for (const el of els.slice(0, 300)) {
+    const stroke = typeof el.strokeColor === "string" ? el.strokeColor : "#1e1e1e";
+    const fill =
+      typeof el.backgroundColor === "string" && el.backgroundColor !== "transparent"
+        ? el.backgroundColor
+        : "none";
+    const sw = Math.max(1, Number(el.strokeWidth) || 2);
+    const x = Number(el.x) || 0;
+    const y = Number(el.y) || 0;
+    const w = Math.abs(Number(el.width) || 0);
+    const h = Math.abs(Number(el.height) || 0);
+    const opacity =
+      typeof el.opacity === "number" ? (el.opacity / 100).toFixed(2) : "1";
+
+    if (el.type === "rectangle" || el.type === "frame" || el.type === "image") {
+      const rx = el.roundness ? Math.min(12, Math.min(w, h) * 0.15) : 0;
+      parts.push(
+        `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="${rx.toFixed(1)}" fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${sw}" opacity="${opacity}"/>`,
+      );
+    } else if (el.type === "ellipse") {
+      parts.push(
+        `<ellipse cx="${(x + w / 2).toFixed(1)}" cy="${(y + h / 2).toFixed(1)}" rx="${(w / 2).toFixed(1)}" ry="${(h / 2).toFixed(1)}" fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${sw}" opacity="${opacity}"/>`,
+      );
+    } else if (el.type === "diamond") {
+      const pts = `${x + w / 2},${y} ${x + w},${y + h / 2} ${x + w / 2},${y + h} ${x},${y + h / 2}`;
+      parts.push(
+        `<polygon points="${pts}" fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${sw}" opacity="${opacity}"/>`,
+      );
+    } else if (
+      (el.type === "line" || el.type === "arrow" || el.type === "freedraw") &&
+      Array.isArray(el.points) &&
+      el.points.length > 0
+    ) {
+      const pts = el.points
+        .map((p: number[]) => `${(x + (Number(p[0]) || 0)).toFixed(1)},${(y + (Number(p[1]) || 0)).toFixed(1)}`)
+        .join(" ");
+      parts.push(
+        `<polyline points="${pts}" fill="none" stroke="${escXml(stroke)}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" opacity="${opacity}"/>`,
+      );
+    } else if (el.type === "text" && typeof el.text === "string") {
+      const fs = Math.max(10, Number(el.fontSize) || 18);
+      const firstLine = el.text.split("\n")[0]?.slice(0, 60) || "";
+      parts.push(
+        `<text x="${x.toFixed(1)}" y="${(y + fs).toFixed(1)}" font-family="system-ui,sans-serif" font-size="${fs}" fill="${escXml(stroke)}" opacity="${opacity}">${escXml(firstLine)}</text>`,
+      );
+    }
+  }
+
+  parts.push("</svg>");
+  return parts.join("");
+}
+
 function normalizeAllowedEmails(emails: unknown): string[] {
   if (!Array.isArray(emails)) {
     return [];
@@ -167,6 +273,14 @@ export class WorkspaceStorage {
 
   private fileKey(userId: string, workspaceId: string, fileId: string): string {
     return `${this.workspacePrefix(userId, workspaceId)}/files/${fileId}.json`;
+  }
+
+  private previewKey(
+    userId: string,
+    workspaceId: string,
+    drawingId: string,
+  ): string {
+    return `${this.workspacePrefix(userId, workspaceId)}/drawings/${drawingId}/preview.json`;
   }
 
   private sharesIndexKey(userId: string): string {
@@ -252,6 +366,21 @@ export class WorkspaceStorage {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     });
+  }
+
+  async getUserProfile(userId: string): Promise<SessionUser | null> {
+    const profile = await this.getJson<Partial<SessionUser>>(
+      this.profileKey(userId),
+    );
+    if (!profile || !profile.email) {
+      return null;
+    }
+    return {
+      id: userId,
+      email: profile.email,
+      name: profile.name || profile.email.split("@")[0],
+      picture: profile.picture || "",
+    };
   }
 
   async ensureWorkspaces(userId: string): Promise<WorkspacesIndex> {
@@ -512,6 +641,7 @@ export class WorkspaceStorage {
       elements: unknown[];
       appState?: Record<string, unknown>;
       files?: Record<string, unknown>;
+      thumbnailDataUrl?: string;
     },
   ): Promise<DrawingMeta | null> {
     const index = await this.listDrawings(userId, workspaceId);
@@ -566,7 +696,58 @@ export class WorkspaceStorage {
     ).length;
 
     await this.putJson(this.drawingsIndexKey(userId, workspaceId), index);
+
+    if (typeof input.thumbnailDataUrl === "string") {
+      const m = input.thumbnailDataUrl.match(
+        /^data:(image\/(?:webp|png|jpeg));base64,([A-Za-z0-9+/=]+)$/,
+      );
+      if (m && m[2].length <= 800_000) {
+        await this.putJson(this.previewKey(userId, workspaceId, drawingId), {
+          contentType: m[1],
+          dataBase64: m[2],
+        });
+      }
+    } else {
+      await this.client
+        .send(
+          new DeleteObjectCommand({
+            Bucket: this.bucket,
+            Key: this.previewKey(userId, workspaceId, drawingId),
+          }),
+        )
+        .catch(() => {});
+    }
+
     return meta;
+  }
+
+  async getDrawingPreview(
+    userId: string,
+    workspaceId: string,
+    drawingId: string,
+  ): Promise<{ contentType: string; body: Buffer } | null> {
+    const index = await this.listDrawings(userId, workspaceId);
+    if (!index || !index.drawings.some((d) => d.id === drawingId)) {
+      return null;
+    }
+    const stored = await this.getJson<{
+      contentType?: string;
+      dataBase64?: string;
+    }>(this.previewKey(userId, workspaceId, drawingId));
+    if (stored?.contentType && stored?.dataBase64) {
+      return {
+        contentType: stored.contentType,
+        body: Buffer.from(stored.dataBase64, "base64"),
+      };
+    }
+    const scene = await this.getJson<StoredScene>(
+      this.sceneKey(userId, workspaceId, drawingId),
+    );
+    const svg = renderFallbackPreviewSvg(scene);
+    return {
+      contentType: "image/svg+xml",
+      body: Buffer.from(svg, "utf8"),
+    };
   }
 
   async renameDrawing(

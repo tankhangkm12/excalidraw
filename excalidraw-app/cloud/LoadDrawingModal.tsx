@@ -313,10 +313,31 @@ export const LoadDrawingModal: React.FC<{
               ) : (
                 cloudDrawings.map((d) => (
                   <div key={d.id} className="load-modal-cloud-card">
+                    <div
+                      className="load-modal-cloud-thumb"
+                      onClick={async () => {
+                        if (busyId) return;
+                        setBusyId(d.id);
+                        try {
+                          await onSelectCloudDrawing(selectedWsId, d.id);
+                          onClose();
+                        } finally {
+                          setBusyId(null);
+                        }
+                      }}
+                    >
+                      <img
+                        src={`/api/workspaces/${encodeURIComponent(selectedWsId)}/drawings/${encodeURIComponent(d.id)}/preview?v=${encodeURIComponent(d.updatedAt)}`}
+                        alt={d.title}
+                        loading="lazy"
+                      />
+                    </div>
                     <div className="load-modal-cloud-card-info">
                       <strong>{d.title}</strong>
-                      <span>{d.elementCount} items</span>
-                      <span>{new Date(d.updatedAt).toLocaleString()}</span>
+                      <span>
+                        {d.elementCount} items ·{" "}
+                        {new Date(d.updatedAt).toLocaleString()}
+                      </span>
                     </div>
                     <button
                       type="button"
