@@ -7,7 +7,7 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import type { SessionUser } from "./auth.js";
-import { newId } from "./auth.js";
+import { generateMcpToken, hashToken, newId, sanitizeId } from "./auth.js";
 import type { AppConfig } from "./config.js";
 
 export interface WorkspaceMeta {
@@ -40,6 +40,34 @@ export interface StoredScene {
   elements: unknown[];
   appState?: Record<string, unknown>;
   fileIds?: string[];
+  updatedAt: string;
+}
+
+export interface McpKeyMeta {
+  id: string;
+  name: string;
+  prefix: string;
+  workspaceId: string | null;
+  createdAt: string;
+}
+
+export interface McpKeysIndex {
+  keys: McpKeyMeta[];
+}
+
+export interface McpTokenRecord {
+  userId: string;
+  keyId: string;
+  name: string;
+  workspaceId: string | null;
+  createdAt: string;
+}
+
+export interface DriveTokenData {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt: number;
+  scope: string;
   updatedAt: string;
 }
 
@@ -533,5 +561,155 @@ export class WorkspaceStorage {
     }
     await this.putJson(this.drawingsIndexKey(userId, workspaceId), index);
     return { ok: true, index };
+  }
+
+  private mcpKeysIndexKey(userId: string): string {
+    return `${this.userPrefix(userId)}/mcp-keys.json`;
+  }
+
+  private mcpTokenLookupKey(tokenHash: string): string {
+    return this.k(`mcp-tokens/${tokenHash}.json`);
+  }
+
+  private mcpCheckpointKey(userId: string, checkpointId: string): string {
+    return `${this.userPrefix(userId)}/mcp-checkpoints/${checkpointId}.json`;
+  }
+
+  private driveTokenKey(userId: string): string {
+    return `${this.userPrefix(userId)}/drive-token.json`;
+  }
+
+  async listMcpKeys(userId: string): Promise<McpKeyMeta[]> {
+    const index = await this.getJson<McpKeysIndex>(this.mcpKeysIndexKey(userId));
+    return index?.keys ?? [];
+  }
+
+  async createMcpKey(
+    userId: string,
+    name: string,
+    workspaceId: string | null = null,
+  ): Promise<{ meta: McpKeyMeta; rawToken: string }> {
+    const keys = await this.listMcpKeys(userId);
+    let scopedWorkspaceId: string | null = null;
+    if (workspaceId) {
+      const safeWs = sanitizeId(workspaceId);
+      if (safeWs && (await this.verifyWorkspaceOwnership(userId, safeWs))) {
+        scopedWorkspaceId = safeWs;
+      }
+    }
+
+    const rawToken = generateMcpToken();
+    const tokenHash = hashToken(rawToken);
+    const now = new Date().toISOString();
+    const meta: McpKeyMeta = {
+      id: newId("mcp"),
+      name: name.trim().slice(0, 80) || "My MCP Server",
+      prefix: `${rawToken.slice(0, 12)}...${rawToken.slice(-4)}`,
+      workspaceId: scopedWorkspaceId,
+      createdAt: now,
+    };
+
+    await this.putJson(this.mcpTokenLookupKey(tokenHash), {
+      userId,
+      keyId: meta.id,
+      name: meta.name,
+      workspaceId: scopedWorkspaceId,
+      createdAt: now,
+    } satisfies McpTokenRecord);
+
+    keys.unshift(meta);
+    await this.putJson(this.mcpKeysIndexKey(userId), { keys } satisfies McpKeysIndex);
+    return { meta, rawToken };
+  }
+
+  async revokeMcpKey(userId: string, keyId: string): Promise<McpKeyMeta[]> {
+    const keys = await this.listMcpKeys(userId);
+    const remaining = keys.filter((k) => k.id !== keyId);
+    await this.putJson(this.mcpKeysIndexKey(userId), {
+      keys: remaining,
+    } satisfies McpKeysIndex);
+
+    // Also delete matching token lookup record
+    let continuationToken: string | undefined;
+    const prefix = this.k("mcp-tokens/");
+    do {
+      const list = await this.client.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucket,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        }),
+      );
+      for (const obj of list.Contents ?? []) {
+        if (!obj.Key) continue;
+        const rec = await this.getJson<McpTokenRecord>(obj.Key);
+        if (rec && rec.userId === userId && rec.keyId === keyId) {
+          await this.client.send(
+            new DeleteObjectCommand({ Bucket: this.bucket, Key: obj.Key }),
+          );
+        }
+      }
+      continuationToken = list.IsTruncated
+        ? list.NextContinuationToken
+        : undefined;
+    } while (continuationToken);
+
+    return remaining;
+  }
+
+  async resolveMcpToken(rawToken: string): Promise<McpTokenRecord | null> {
+    if (!rawToken || !rawToken.startsWith("excmcp_") || rawToken.length > 128) {
+      return null;
+    }
+    const tokenHash = hashToken(rawToken);
+    const rec = await this.getJson<McpTokenRecord>(
+      this.mcpTokenLookupKey(tokenHash),
+    );
+    if (!rec || !sanitizeId(rec.userId)) {
+      return null;
+    }
+    const keys = await this.listMcpKeys(rec.userId);
+    if (!keys.some((k) => k.id === rec.keyId)) {
+      return null;
+    }
+    return rec;
+  }
+
+  async saveMcpCheckpoint(
+    userId: string,
+    checkpointId: string,
+    data: { elements: unknown[] },
+  ): Promise<void> {
+    const safeId = sanitizeId(checkpointId);
+    if (!safeId) return;
+    await this.putJson(this.mcpCheckpointKey(userId, safeId), data);
+  }
+
+  async loadMcpCheckpoint(
+    userId: string,
+    checkpointId: string,
+  ): Promise<{ elements: unknown[] } | null> {
+    const safeId = sanitizeId(checkpointId);
+    if (!safeId) return null;
+    return this.getJson<{ elements: unknown[] }>(
+      this.mcpCheckpointKey(userId, safeId),
+    );
+  }
+
+  async getDriveToken(userId: string): Promise<DriveTokenData | null> {
+    return this.getJson<DriveTokenData>(this.driveTokenKey(userId));
+  }
+
+  async saveDriveToken(userId: string, data: DriveTokenData): Promise<void> {
+    await this.putJson(this.driveTokenKey(userId), data);
+  }
+
+  async deleteDriveToken(userId: string): Promise<void> {
+    await this.client.send(
+      new DeleteObjectCommand({
+        Bucket: this.bucket,
+        Key: this.driveTokenKey(userId),
+      }),
+    );
   }
 }

@@ -38,12 +38,8 @@ import { loadFromBlob } from "@excalidraw/excalidraw/data/blob";
 import { t } from "@excalidraw/excalidraw/i18n";
 
 import {
-  GithubIcon,
-  XBrandIcon,
-  DiscordIcon,
   usersIcon,
   share,
-  youtubeIcon,
 } from "@excalidraw/excalidraw/components/icons";
 import { isElementLink } from "@excalidraw/element";
 import {
@@ -136,6 +132,8 @@ import DebugCanvas, {
 import { useSimulatedCollaborators } from "./debugCollaborators";
 import { AIComponents } from "./components/AI";
 import { CloudLoginScreen } from "./cloud/CloudLoginScreen";
+import { ExportToGoogleDrive } from "./cloud/ExportToGoogleDrive";
+import { McpModal } from "./cloud/McpModal";
 import {
   CloudWorkspaceBar,
   type SyncStatus,
@@ -385,6 +383,26 @@ const initializeScene = async (opts: {
 
 const CLOUD_SAVE_DEBOUNCE_MS = 1200;
 
+function computeSceneSignature(
+  elements: readonly { id: string; version: number; versionNonce: number; isDeleted?: boolean }[],
+  appState: Partial<AppState>,
+  files: Record<string, unknown>,
+): string {
+  const elPart = elements
+    .map((e) => `${e.id}:${e.version}:${e.versionNonce}:${e.isDeleted ? 1 : 0}`)
+    .join("|");
+  const filePart = Object.keys(files).sort().join(",");
+  return [
+    elPart,
+    appState.viewBackgroundColor ?? "",
+    appState.gridSize ?? "",
+    appState.gridStep ?? "",
+    appState.gridModeEnabled ? "1" : "0",
+    appState.name ?? "",
+    filePart,
+  ].join("::");
+}
+
 const ExcalidrawWrapper = ({
   user,
   onLogout,
@@ -402,12 +420,14 @@ const ExcalidrawWrapper = ({
   const [drawings, setDrawings] = useState<DrawingMeta[]>([]);
   const [activeDrawingId, setActiveDrawingId] = useState("");
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("idle");
+  const [isMcpModalOpen, setIsMcpModalOpen] = useState(false);
 
   const activeTargetRef = useRef<{
     workspaceId: string;
     drawingId: string;
   }>({ workspaceId: "", drawingId: "" });
   const savedFileIdsRef = useRef<Set<string>>(new Set());
+  const lastSavedSignatureRef = useRef<string>("");
   const isSwitchingSceneRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const pendingPayloadRef = useRef<{
@@ -605,6 +625,15 @@ const ExcalidrawWrapper = ({
     if (!payload || !workspaceId || !drawingId || isSwitchingSceneRef.current) {
       return;
     }
+    const nextSig = computeSceneSignature(
+      payload.elements,
+      payload.appState,
+      payload.files,
+    );
+    if (nextSig === lastSavedSignatureRef.current) {
+      pendingPayloadRef.current = null;
+      return;
+    }
     pendingPayloadRef.current = null;
 
     const unsavedFiles: Record<string, any> = {};
@@ -627,6 +656,7 @@ const ExcalidrawWrapper = ({
         },
         files: Object.keys(unsavedFiles).length ? unsavedFiles : undefined,
       });
+      lastSavedSignatureRef.current = nextSig;
       for (const fileId of Object.keys(unsavedFiles)) {
         savedFileIdsRef.current.add(fileId);
       }
@@ -647,6 +677,10 @@ const ExcalidrawWrapper = ({
       files: BinaryFiles,
     ) => {
       if (isSwitchingSceneRef.current || !activeTargetRef.current.drawingId) {
+        return;
+      }
+      const nextSig = computeSceneSignature(elements, appState, files);
+      if (nextSig === lastSavedSignatureRef.current) {
         return;
       }
       pendingPayloadRef.current = { elements, appState, files };
@@ -702,6 +736,16 @@ const ExcalidrawWrapper = ({
           excalidrawAPI.getAppState(),
         );
         const filesList = Object.values(data.files || {});
+        lastSavedSignatureRef.current = computeSceneSignature(
+          restoredElements,
+          restoredAppState,
+          data.files || {},
+        );
+        pendingPayloadRef.current = null;
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
 
         if (isInitialResolve) {
           initialStatePromiseRef.current.promise.resolve({
@@ -1315,6 +1359,28 @@ const ExcalidrawWrapper = ({
             toggleTheme: true,
             export: {
               onExportToBackend,
+              renderCustomUI: excalidrawAPI
+                ? (elements, appState, files) => (
+                    <ExportToGoogleDrive
+                      elements={elements}
+                      appState={appState}
+                      files={files}
+                      name={excalidrawAPI.getName()}
+                      onError={(error) => {
+                        excalidrawAPI.updateScene({
+                          appState: {
+                            errorMessage: error.message,
+                          },
+                        });
+                      }}
+                      onSuccess={(result) => {
+                        excalidrawAPI.setToast({
+                          message: `Saved "${result.name}" to Google Drive`,
+                        });
+                      }}
+                    />
+                  )
+                : undefined,
             },
           },
         }}
@@ -1348,6 +1414,7 @@ const ExcalidrawWrapper = ({
                 onRenameDrawing={handleRenameDrawing}
                 onDeleteDrawing={handleDeleteDrawing}
                 onManualSave={handleManualSave}
+                onOpenMcp={() => setIsMcpModalOpen(true)}
                 onLogout={onLogout}
               />
               {collabError.message && <CollabError collabError={collabError} />}
@@ -1381,6 +1448,7 @@ const ExcalidrawWrapper = ({
           theme={appTheme}
           refresh={() => forceRefresh((prev) => !prev)}
           user={user}
+          onOpenMcp={() => setIsMcpModalOpen(true)}
           onLogout={onLogout}
         />
         <AppWelcomeScreen
@@ -1504,78 +1572,12 @@ const ExcalidrawWrapper = ({
               },
             },
             {
-              label: "GitHub",
-              icon: GithubIcon,
-              category: DEFAULT_CATEGORIES.links,
+              label: "Create / Manage Personal MCP",
+              category: DEFAULT_CATEGORIES.app,
               predicate: true,
-              keywords: [
-                "issues",
-                "bugs",
-                "requests",
-                "report",
-                "features",
-                "social",
-                "community",
-              ],
+              keywords: ["mcp", "ai", "token", "key", "claude", "agent"],
               perform: () => {
-                window.open(
-                  "https://github.com/excalidraw/excalidraw",
-                  "_blank",
-                  "noopener noreferrer",
-                );
-              },
-            },
-            {
-              label: t("labels.followUs"),
-              icon: XBrandIcon,
-              category: DEFAULT_CATEGORIES.links,
-              predicate: true,
-              keywords: ["twitter", "contact", "social", "community"],
-              perform: () => {
-                window.open(
-                  "https://x.com/excalidraw",
-                  "_blank",
-                  "noopener noreferrer",
-                );
-              },
-            },
-            {
-              label: t("labels.discordChat"),
-              category: DEFAULT_CATEGORIES.links,
-              predicate: true,
-              icon: DiscordIcon,
-              keywords: [
-                "chat",
-                "talk",
-                "contact",
-                "bugs",
-                "requests",
-                "report",
-                "feedback",
-                "suggestions",
-                "social",
-                "community",
-              ],
-              perform: () => {
-                window.open(
-                  "https://discord.gg/UexuTaE",
-                  "_blank",
-                  "noopener noreferrer",
-                );
-              },
-            },
-            {
-              label: "YouTube",
-              icon: youtubeIcon,
-              category: DEFAULT_CATEGORIES.links,
-              predicate: true,
-              keywords: ["features", "tutorials", "howto", "help", "community"],
-              perform: () => {
-                window.open(
-                  "https://youtube.com/@excalidraw",
-                  "_blank",
-                  "noopener noreferrer",
-                );
+                setIsMcpModalOpen(true);
               },
             },
             {
@@ -1603,6 +1605,11 @@ const ExcalidrawWrapper = ({
           />
         )}
       </Excalidraw>
+      <McpModal
+        isOpen={isMcpModalOpen}
+        workspaces={workspaces}
+        onClose={() => setIsMcpModalOpen(false)}
+      />
     </div>
   );
 };

@@ -20,6 +20,7 @@ export interface CloudWorkspaceBarProps {
   onRenameDrawing: (drawingId: string, title: string) => void;
   onDeleteDrawing: (drawingId: string) => void;
   onManualSave: () => void;
+  onOpenMcp: () => void;
   onLogout: () => void;
 }
 
@@ -39,6 +40,7 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
   onRenameDrawing,
   onDeleteDrawing,
   onManualSave,
+  onOpenMcp,
   onLogout,
 }) => {
   const [openMenu, setOpenMenu] = useState<
@@ -264,6 +266,17 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
           </div>
         )}
       </div>
+
+      {/* Personal MCP button */}
+      <button
+        type="button"
+        className="cloud-ws-btn"
+        onClick={onOpenMcp}
+        title="Create or manage your personal MCP endpoint"
+      >
+        <span className="cloud-ws-badge">MCP</span>
+        <span>My MCP</span>
+      </button>
 
       {/* User profile */}
       <div className="cloud-ws-dropdown">

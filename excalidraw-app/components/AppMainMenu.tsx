@@ -1,4 +1,4 @@
-import { eyeIcon, loginIcon } from "@excalidraw/excalidraw/components/icons";
+import { eyeIcon, loginIcon, stackPushIcon } from "@excalidraw/excalidraw/components/icons";
 import { MainMenu } from "@excalidraw/excalidraw/index";
 import React from "react";
 
@@ -18,6 +18,7 @@ export const AppMainMenu: React.FC<{
   theme: Theme | "system";
   refresh: () => void;
   user?: CloudUser;
+  onOpenMcp?: () => void;
   onLogout?: () => void;
 }> = React.memo((props) => {
   return (
@@ -37,7 +38,11 @@ export const AppMainMenu: React.FC<{
       <MainMenu.DefaultItems.Help />
       <MainMenu.DefaultItems.ClearCanvas />
       <MainMenu.Separator />
-      <MainMenu.DefaultItems.Socials />
+      {props.onOpenMcp && (
+        <MainMenu.Item icon={stackPushIcon} onSelect={() => props.onOpenMcp!()}>
+          Create / Manage MCP
+        </MainMenu.Item>
+      )}
       {props.user && props.onLogout && (
         <MainMenu.Item icon={loginIcon} onSelect={() => props.onLogout!()}>
           Sign out ({props.user.email})

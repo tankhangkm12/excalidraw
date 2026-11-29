@@ -1,0 +1,240 @@
+.mcp-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(2px);
+}
+
+.mcp-modal-card {
+  width: 100%;
+  max-width: 580px;
+  max-height: 88vh;
+  overflow-y: auto;
+  padding: 22px 24px;
+  border-radius: 14px;
+  background: var(--island-bg-color, #ffffff);
+  color: var(--text-primary-color, #1b1b1f);
+  border: 1px solid var(--default-border-color, #e0e0e8);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.24);
+  font-family: Assistant, system-ui, sans-serif;
+}
+
+.mcp-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+
+  h2 {
+    margin: 0 0 4px;
+    font-size: 19px;
+  }
+
+  p {
+    margin: 0;
+    font-size: 13px;
+    opacity: 0.75;
+    line-height: 1.4;
+  }
+}
+
+.mcp-modal-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 6px;
+  opacity: 0.7;
+
+  &:hover {
+    opacity: 1;
+    background: rgba(0, 0, 0, 0.06);
+  }
+}
+
+.mcp-modal-error {
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.1);
+  color: #dc2626;
+  font-size: 13px;
+}
+
+.mcp-modal-form {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+
+  input {
+    flex: 1.4;
+    min-width: 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--default-border-color, #d5d5e0);
+    background: transparent;
+    color: inherit;
+    font-size: 13px;
+  }
+
+  select {
+    flex: 1;
+    min-width: 0;
+    padding: 8px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--default-border-color, #d5d5e0);
+    background: var(--island-bg-color, #ffffff);
+    color: inherit;
+    font-size: 13px;
+  }
+
+  button {
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: none;
+    background: var(--color-primary, #6965db);
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+}
+
+.mcp-modal-created {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(22, 163, 74, 0.35);
+  background: rgba(22, 163, 74, 0.08);
+}
+
+.mcp-modal-created-title {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.mcp-modal-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+
+  code {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.06);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  button {
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: none;
+    background: var(--color-primary, #6965db);
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+}
+
+.mcp-modal-snippets {
+  pre {
+    margin: 4px 0 10px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.06);
+    font-size: 11.5px;
+    overflow-x: auto;
+  }
+}
+
+.mcp-modal-snippet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  opacity: 0.8;
+
+  button {
+    border: none;
+    background: transparent;
+    color: var(--color-primary, #6965db);
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+}
+
+.mcp-modal-list-head {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.7;
+  margin-bottom: 8px;
+}
+
+.mcp-modal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mcp-modal-empty {
+  padding: 12px;
+  text-align: center;
+  font-size: 13px;
+  opacity: 0.65;
+}
+
+.mcp-modal-key-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--default-border-color, #e0e0e8);
+}
+
+.mcp-modal-key-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  strong {
+    font-size: 13.5px;
+  }
+
+  span {
+    font-size: 12px;
+    opacity: 0.7;
+  }
+}
+
+.mcp-modal-revoke {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(220, 38, 38, 0.35);
+  background: rgba(220, 38, 38, 0.08);
+  color: #dc2626;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}

@@ -19,9 +19,11 @@ interface SessionPayload extends SessionUser {
   exp: number;
 }
 
-interface OAuthTxPayload {
+export interface OAuthTxPayload {
   state: string;
   codeVerifier: string;
+  mode: "login" | "drive";
+  popup?: boolean;
   exp: number;
 }
 
@@ -36,6 +38,14 @@ export function sanitizeId(raw: string): string | null {
 export function newId(prefix = ""): string {
   const id = crypto.randomBytes(12).toString("base64url");
   return prefix ? `${prefix}_${id}` : id;
+}
+
+export function generateMcpToken(): string {
+  return `excmcp_${crypto.randomBytes(24).toString("base64url")}`;
+}
+
+export function hashToken(rawToken: string): string {
+  return crypto.createHash("sha256").update(rawToken, "utf8").digest("hex");
 }
 
 export function generatePkce(): {
@@ -139,14 +149,12 @@ function isHttpsRequest(req: Request): boolean {
 export function setOAuthTxCookie(
   req: Request,
   res: Response,
-  state: string,
-  codeVerifier: string,
+  payload: Omit<OAuthTxPayload, "exp">,
   secret: string,
 ): void {
   const token = signToken(
     {
-      state,
-      codeVerifier,
+      ...payload,
       exp: Date.now() + OAUTH_TX_TTL_MS,
     } satisfies OAuthTxPayload,
     secret,

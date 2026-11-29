@@ -195,3 +195,62 @@ export async function deleteDrawing(
     },
   );
 }
+
+export interface McpKeyMeta {
+  id: string;
+  name: string;
+  prefix: string;
+  workspaceId: string | null;
+  createdAt: string;
+}
+
+export interface CreateMcpKeyResponse {
+  meta: McpKeyMeta;
+  rawToken: string;
+  mcpUrl: string;
+}
+
+export async function listMcpKeys(): Promise<McpKeyMeta[]> {
+  const res = await apiJson<{ keys: McpKeyMeta[] }>("/api/mcp-keys");
+  return res.keys;
+}
+
+export async function createMcpKey(
+  name: string,
+  workspaceId: string | null = null,
+): Promise<CreateMcpKeyResponse> {
+  return apiJson<CreateMcpKeyResponse>("/api/mcp-keys", {
+    method: "POST",
+    body: JSON.stringify({ name, workspaceId }),
+  });
+}
+
+export async function revokeMcpKey(keyId: string): Promise<McpKeyMeta[]> {
+  const res = await apiJson<{ keys: McpKeyMeta[] }>(
+    `/api/mcp-keys/${encodeURIComponent(keyId)}`,
+    { method: "DELETE" },
+  );
+  return res.keys;
+}
+
+export async function getDriveStatus(): Promise<boolean> {
+  const res = await apiJson<{ connected: boolean }>("/api/drive/status");
+  return Boolean(res.connected);
+}
+
+export async function saveToGoogleDrive(
+  fileName: string,
+  content: string,
+): Promise<{ id: string; name: string; webViewLink: string }> {
+  return apiJson<{ id: string; name: string; webViewLink: string }>(
+    "/api/drive/save",
+    {
+      method: "POST",
+      body: JSON.stringify({ fileName, content }),
+    },
+  );
+}
+
+export async function disconnectGoogleDrive(): Promise<void> {
+  await apiJson<{ ok: boolean }>("/api/drive/disconnect", { method: "POST" });
+}

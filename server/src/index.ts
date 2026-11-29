@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import {
@@ -14,6 +15,11 @@ import {
   type SessionUser,
 } from "./auth.js";
 import { loadConfig } from "./config.js";
+import {
+  ensureValidDriveAccessToken,
+  saveFileToGoogleDrive,
+} from "./drive.js";
+import { createUserMcpServer } from "./mcp.js";
 import { WorkspaceStorage } from "./s3.js";
 
 interface AuthenticatedRequest extends Request {
@@ -67,6 +73,20 @@ async function main() {
     });
   });
 
+  const requireAuth = (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    const user = readSessionCookie(req, config.sessionSecret);
+    if (!user) {
+      res.status(401).json({ error: "Authentication required" });
+      return;
+    }
+    req.user = user;
+    next();
+  };
+
   app.get("/api/auth/google", (req, res) => {
     if (!config.googleClientId || !config.googleClientSecret) {
       res.status(503).json({
@@ -76,7 +96,12 @@ async function main() {
     }
 
     const { state, codeVerifier, codeChallenge } = generatePkce();
-    setOAuthTxCookie(req, res, state, codeVerifier, config.sessionSecret);
+    setOAuthTxCookie(
+      req,
+      res,
+      { state, codeVerifier, mode: "login" },
+      config.sessionSecret,
+    );
 
     const baseUrl = getBaseUrl(req, config.publicUrl);
     const params = new URLSearchParams({
@@ -96,6 +121,44 @@ async function main() {
     );
   });
 
+  app.get("/api/auth/google/drive", requireAuth, (req: AuthenticatedRequest, res) => {
+    if (!config.googleClientId || !config.googleClientSecret) {
+      res.status(503).json({
+        error: "Google OAuth is not configured on this server.",
+      });
+      return;
+    }
+
+    const popup = req.query.popup === "1";
+    const { state, codeVerifier, codeChallenge } = generatePkce();
+    setOAuthTxCookie(
+      req,
+      res,
+      { state, codeVerifier, mode: "drive", popup },
+      config.sessionSecret,
+    );
+
+    const baseUrl = getBaseUrl(req, config.publicUrl);
+    const params = new URLSearchParams({
+      client_id: config.googleClientId,
+      redirect_uri: `${baseUrl}/api/auth/google/callback`,
+      response_type: "code",
+      scope: "openid email profile https://www.googleapis.com/auth/drive.file",
+      access_type: "offline",
+      include_granted_scopes: "true",
+      prompt: "consent",
+      login_hint: req.user!.email,
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: "S256",
+    });
+
+    res.redirect(
+      302,
+      `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+    );
+  });
+
   app.get("/api/auth/google/callback", async (req, res) => {
     try {
       const code = typeof req.query.code === "string" ? req.query.code : "";
@@ -103,17 +166,27 @@ async function main() {
       const oauthError =
         typeof req.query.error === "string" ? req.query.error : "";
 
-      if (oauthError) {
-        clearOAuthTxCookie(req, res);
-        res.redirect(
-          302,
-          `/?auth_error=${encodeURIComponent(oauthError)}`,
-        );
-        return;
-      }
-
       const tx = readOAuthTxCookie(req, config.sessionSecret);
       clearOAuthTxCookie(req, res);
+
+      const finishDriveError = (reason: string) => {
+        if (tx?.popup) {
+          res.status(200).send(
+            `<!doctype html><html><body><script>window.opener?.postMessage({type:"excalidraw_drive_error",error:${JSON.stringify(reason)}},window.location.origin);window.close();</script><p>Drive connection failed: ${reason}</p></body></html>`,
+          );
+          return;
+        }
+        res.redirect(302, `/?auth_error=${encodeURIComponent(reason)}`);
+      };
+
+      if (oauthError) {
+        if (tx?.mode === "drive") {
+          finishDriveError(oauthError);
+          return;
+        }
+        res.redirect(302, `/?auth_error=${encodeURIComponent(oauthError)}`);
+        return;
+      }
 
       if (!tx || !code || !state || tx.state !== state) {
         res.redirect(302, "/?auth_error=invalid_state");
@@ -137,13 +210,51 @@ async function main() {
       if (!tokenResp.ok) {
         const detail = await tokenResp.text();
         console.error("Google token exchange failed:", detail);
+        if (tx.mode === "drive") {
+          finishDriveError("token_exchange_failed");
+          return;
+        }
         res.redirect(302, "/?auth_error=token_exchange_failed");
         return;
       }
 
-      const tokens = (await tokenResp.json()) as { access_token?: string };
+      const tokens = (await tokenResp.json()) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+        scope?: string;
+      };
       if (!tokens.access_token) {
+        if (tx.mode === "drive") {
+          finishDriveError("missing_access_token");
+          return;
+        }
         res.redirect(302, "/?auth_error=missing_access_token");
+        return;
+      }
+
+      if (tx.mode === "drive") {
+        const sessionUser = readSessionCookie(req, config.sessionSecret);
+        if (!sessionUser) {
+          finishDriveError("session_expired");
+          return;
+        }
+        const existingDrive = await storage.getDriveToken(sessionUser.id);
+        await storage.saveDriveToken(sessionUser.id, {
+          accessToken: tokens.access_token,
+          refreshToken: tokens.refresh_token || existingDrive?.refreshToken,
+          expiresAt: Date.now() + (tokens.expires_in ?? 3600) * 1000,
+          scope: tokens.scope || "",
+          updatedAt: new Date().toISOString(),
+        });
+
+        if (tx.popup) {
+          res.status(200).send(
+            `<!doctype html><html><body><script>window.opener?.postMessage({type:"excalidraw_drive_connected"},window.location.origin);window.close();</script><p>Google Drive connected! You can close this window.</p></body></html>`,
+          );
+          return;
+        }
+        res.redirect(302, "/?drive_connected=1");
         return;
       }
 
@@ -204,40 +315,243 @@ async function main() {
     res.json({ ok: true });
   });
 
-  const requireAuth = (
-    req: AuthenticatedRequest,
-    res: Response,
-    next: NextFunction,
-  ) => {
-    const user = readSessionCookie(req, config.sessionSecret);
-    if (!user) {
-      res.status(401).json({ error: "Authentication required" });
+  // ===========================================================================
+  // Google Drive integration endpoints
+  // ===========================================================================
+  app.get(
+    "/api/drive/status",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const token = await ensureValidDriveAccessToken(
+          config,
+          storage,
+          req.user!.id,
+        );
+        res.json({ connected: Boolean(token) });
+      } catch (err) {
+        console.error("GET /api/drive/status error:", err);
+        res.json({ connected: false });
+      }
+    },
+  );
+
+  app.post(
+    "/api/drive/save",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const accessToken = await ensureValidDriveAccessToken(
+          config,
+          storage,
+          req.user!.id,
+        );
+        if (!accessToken) {
+          res.status(403).json({
+            needsDriveAuth: true,
+            error: "Google Drive permission is not connected yet.",
+          });
+          return;
+        }
+        const fileName =
+          typeof req.body?.fileName === "string"
+            ? req.body.fileName
+            : "Untitled";
+        const content =
+          typeof req.body?.content === "string" ? req.body.content : "";
+        if (!content) {
+          res.status(400).json({ error: "content is required" });
+          return;
+        }
+        const uploaded = await saveFileToGoogleDrive(
+          accessToken,
+          fileName,
+          content,
+        );
+        res.json(uploaded);
+      } catch (err: any) {
+        if (err?.status === 401 || err?.status === 403) {
+          await storage.deleteDriveToken(req.user!.id).catch(() => {});
+          res.status(403).json({
+            needsDriveAuth: true,
+            error: "Google Drive authorization expired. Please reconnect.",
+          });
+          return;
+        }
+        console.error("POST /api/drive/save error:", err);
+        res.status(500).json({ error: "Failed to save to Google Drive" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/drive/disconnect",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      await storage.deleteDriveToken(req.user!.id).catch(() => {});
+      res.json({ ok: true });
+    },
+  );
+
+  // ===========================================================================
+  // Per-user MCP keys & Streamable HTTP MCP endpoints
+  // ===========================================================================
+  app.get(
+    "/api/mcp-keys",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const keys = await storage.listMcpKeys(req.user!.id);
+        res.json({ keys });
+      } catch (err) {
+        console.error("GET /api/mcp-keys error:", err);
+        res.status(500).json({ error: "Failed to list MCP keys" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/mcp-keys",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const name = typeof req.body?.name === "string" ? req.body.name : "";
+        const workspaceId =
+          typeof req.body?.workspaceId === "string" && req.body.workspaceId
+            ? req.body.workspaceId
+            : null;
+        const { meta, rawToken } = await storage.createMcpKey(
+          req.user!.id,
+          name,
+          workspaceId,
+        );
+        const baseUrl = getBaseUrl(req, config.publicUrl);
+        res.status(201).json({
+          meta,
+          rawToken,
+          mcpUrl: `${baseUrl}/api/mcp/${rawToken}`,
+        });
+      } catch (err) {
+        console.error("POST /api/mcp-keys error:", err);
+        res.status(500).json({ error: "Failed to create MCP key" });
+      }
+    },
+  );
+
+  app.delete(
+    "/api/mcp-keys/:keyId",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const keyId = sanitizeId(String(req.params.keyId ?? ""));
+        if (!keyId) {
+          res.status(400).json({ error: "Invalid keyId" });
+          return;
+        }
+        const keys = await storage.revokeMcpKey(req.user!.id, keyId);
+        res.json({ keys });
+      } catch (err) {
+        console.error("DELETE /api/mcp-keys error:", err);
+        res.status(500).json({ error: "Failed to revoke MCP key" });
+      }
+    },
+  );
+
+  const handleUserMcp = async (req: Request, res: Response) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Authorization, Mcp-Session-Id",
+    );
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
       return;
     }
-    req.user = user;
-    next();
+
+    const pathToken =
+      typeof req.params.token === "string" ? req.params.token : "";
+    const authHeader = req.headers.authorization ?? "";
+    const bearerToken = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const queryToken =
+      typeof req.query.token === "string" ? req.query.token : "";
+    const rawToken = pathToken || bearerToken || queryToken;
+
+    const record = await storage.resolveMcpToken(rawToken);
+    if (!record) {
+      res.status(401).json({
+        jsonrpc: "2.0",
+        error: { code: -32001, message: "Invalid or revoked MCP token" },
+        id: null,
+      });
+      return;
+    }
+
+    const server = createUserMcpServer(
+      storage,
+      record.userId,
+      record.workspaceId,
+    );
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+
+    res.on("close", () => {
+      transport.close().catch(() => {});
+      server.close().catch(() => {});
+    });
+
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (err) {
+      console.error("Per-user MCP error:", err);
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: "2.0",
+          error: { code: -32603, message: "Internal MCP error" },
+          id: null,
+        });
+      }
+    }
   };
 
-  app.get("/api/workspaces", requireAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      const index = await storage.ensureWorkspaces(req.user!.id);
-      res.json(index);
-    } catch (err) {
-      console.error("GET /api/workspaces error:", err);
-      res.status(500).json({ error: "Failed to load workspaces" });
-    }
-  });
+  app.all("/api/mcp/:token", handleUserMcp);
+  app.all("/api/mcp", handleUserMcp);
 
-  app.post("/api/workspaces", requireAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      const name = typeof req.body?.name === "string" ? req.body.name : "";
-      const result = await storage.createWorkspace(req.user!.id, name);
-      res.status(201).json(result);
-    } catch (err) {
-      console.error("POST /api/workspaces error:", err);
-      res.status(500).json({ error: "Failed to create workspace" });
-    }
-  });
+  // ===========================================================================
+  // User Workspaces & Drawings CRUD
+  // ===========================================================================
+  app.get(
+    "/api/workspaces",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const index = await storage.ensureWorkspaces(req.user!.id);
+        res.json(index);
+      } catch (err) {
+        console.error("GET /api/workspaces error:", err);
+        res.status(500).json({ error: "Failed to load workspaces" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/workspaces",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const name = typeof req.body?.name === "string" ? req.body.name : "";
+        const result = await storage.createWorkspace(req.user!.id, name);
+        res.status(201).json(result);
+      } catch (err) {
+        console.error("POST /api/workspaces error:", err);
+        res.status(500).json({ error: "Failed to create workspace" });
+      }
+    },
+  );
 
   app.patch(
     "/api/workspaces/:workspaceId",
@@ -322,7 +636,8 @@ async function main() {
           return;
         }
         const meta = await storage.createDrawing(req.user!.id, wsId, {
-          title: typeof req.body?.title === "string" ? req.body.title : undefined,
+          title:
+            typeof req.body?.title === "string" ? req.body.title : undefined,
           elements: Array.isArray(req.body?.elements)
             ? req.body.elements
             : undefined,
@@ -387,7 +702,8 @@ async function main() {
           return;
         }
         const meta = await storage.saveDrawing(req.user!.id, wsId, drawingId, {
-          title: typeof req.body?.title === "string" ? req.body.title : undefined,
+          title:
+            typeof req.body?.title === "string" ? req.body.title : undefined,
           elements: req.body.elements,
           appState:
             req.body?.appState && typeof req.body.appState === "object"
