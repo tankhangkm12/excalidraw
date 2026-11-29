@@ -54,6 +54,16 @@
   opacity: 0.78;
 }
 
+.cloud-login-notice {
+  margin-bottom: 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(105, 101, 219, 0.1);
+  border: 1px solid rgba(105, 101, 219, 0.3);
+  color: #4f46e5;
+  font-size: 13px;
+}
+
 .cloud-login-error {
   margin-bottom: 16px;
   padding: 10px 12px;

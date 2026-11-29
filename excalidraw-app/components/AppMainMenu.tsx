@@ -36,7 +36,6 @@ export const AppMainMenu: React.FC<{
         <MainMenu.DefaultItems.LoadScene />
       )}
       <MainMenu.DefaultItems.Export />
-      <MainMenu.DefaultItems.SaveAsImage />
       {props.isCollabEnabled && (
         <MainMenu.DefaultItems.LiveCollaborationTrigger
           isCollaborating={props.isCollaborating}
@@ -55,7 +54,7 @@ export const AppMainMenu: React.FC<{
       )}
       {props.user && props.onLogout && (
         <MainMenu.Item icon={loginIcon} onSelect={() => props.onLogout!()}>
-          Sign out ({props.user.email})
+          Sign out
         </MainMenu.Item>
       )}
       {isDevEnv() && (

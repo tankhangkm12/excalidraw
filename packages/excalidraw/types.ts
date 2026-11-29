@@ -1168,6 +1168,7 @@ export type SceneData = {
 
 export type ExportOpts = {
   saveFileToDisk?: boolean;
+  onSaveFileToDiskClick?: () => void;
   onExportToBackend?: (
     exportedElements: readonly NonDeletedExcalidrawElement[],
     appState: UIAppState,

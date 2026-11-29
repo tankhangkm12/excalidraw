@@ -13,7 +13,8 @@ const AUTH_ERROR_LABELS: Record<string, string> = {
 
 export const CloudLoginScreen: React.FC<{
   authError?: string | null;
-}> = ({ authError }) => {
+  notice?: string | null;
+}> = ({ authError, notice }) => {
   const errorText = authError
     ? AUTH_ERROR_LABELS[authError] || `Sign-in error: ${authError}`
     : null;
@@ -38,6 +39,9 @@ export const CloudLoginScreen: React.FC<{
           sync drawings to S3 cloud storage.
         </p>
 
+        {notice && !errorText && (
+          <div className="cloud-login-notice">{notice}</div>
+        )}
         {errorText && <div className="cloud-login-error">{errorText}</div>}
 
         <a className="cloud-login-google-btn" href="/api/auth/google">

@@ -22,7 +22,13 @@ import {
   saveFileToGoogleDrive,
 } from "./drive.js";
 import { createUserMcpServer } from "./mcp.js";
-import { WorkspaceStorage } from "./s3.js";
+import {
+  WorkspaceStorage,
+  type SharePermission,
+  type ShareRecord,
+  type ShareScope,
+  type ShareVisibility,
+} from "./s3.js";
 
 interface AuthenticatedRequest extends Request {
   user?: SessionUser;
@@ -892,6 +898,463 @@ async function main() {
       }
     },
   );
+
+  // ===========================================================================
+  // Granular Sharing endpoints (Workspace / Page, Public / Invited Emails)
+  // ===========================================================================
+  const toPublicShareView = (share: ShareRecord, viewerEmail?: string | null) => {
+    const isOwner =
+      Boolean(viewerEmail) &&
+      viewerEmail!.toLowerCase() === share.ownerEmail.toLowerCase();
+    return {
+      id: share.id,
+      ownerName: share.ownerName,
+      ownerEmail: share.ownerEmail,
+      scope: share.scope,
+      workspaceName: share.workspaceName,
+      drawingId: share.drawingId,
+      drawingTitle: share.drawingTitle,
+      visibility: share.visibility,
+      permission: share.permission,
+      isOwner,
+      createdAt: share.createdAt,
+      updatedAt: share.updatedAt,
+    };
+  };
+
+  const authorizeSharedAccess = (
+    req: Request,
+    res: Response,
+    share: ShareRecord,
+  ): { user: SessionUser | null } | null => {
+    const user = readSessionCookie(req, config.sessionSecret);
+    if (share.visibility === "public") {
+      return { user };
+    }
+    if (!user) {
+      res.status(401).json({
+        needsAuth: true,
+        error: "Sign in with Google to access this private shared link.",
+      });
+      return null;
+    }
+    const email = user.email.trim().toLowerCase();
+    const isOwner = email === share.ownerEmail.trim().toLowerCase();
+    const isInvited = share.allowedEmails.includes(email);
+    if (!isOwner && !isInvited) {
+      res.status(403).json({
+        forbidden: true,
+        currentEmail: user.email,
+        error: `Account ${user.email} is not invited to this shared link.`,
+      });
+      return null;
+    }
+    return { user };
+  };
+
+  app.get(
+    "/api/shares",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const shares = await storage.listShares(req.user!.id);
+        const baseUrl = getBaseUrl(req, config.publicUrl);
+        res.json({
+          shares: shares.map((s) => ({
+            ...s,
+            shareUrl: `${baseUrl}/?share=${encodeURIComponent(s.id)}`,
+          })),
+        });
+      } catch (err) {
+        console.error("GET /api/shares error:", err);
+        res.status(500).json({ error: "Failed to list shares" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/shares",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const scope: ShareScope =
+          req.body?.scope === "workspace" ? "workspace" : "drawing";
+        const workspaceId = sanitizeId(String(req.body?.workspaceId ?? ""));
+        const drawingId =
+          typeof req.body?.drawingId === "string"
+            ? sanitizeId(req.body.drawingId)
+            : null;
+        const visibility: ShareVisibility =
+          req.body?.visibility === "restricted" ? "restricted" : "public";
+        const permission: SharePermission =
+          req.body?.permission === "edit" ? "edit" : "view";
+        const allowedEmails = Array.isArray(req.body?.allowedEmails)
+          ? (req.body.allowedEmails as string[])
+          : [];
+
+        if (!workspaceId) {
+          res.status(400).json({ error: "workspaceId is required" });
+          return;
+        }
+        if (scope === "drawing" && !drawingId) {
+          res
+            .status(400)
+            .json({ error: "drawingId is required when sharing a page" });
+          return;
+        }
+        if (visibility === "restricted" && allowedEmails.length === 0) {
+          res.status(400).json({
+            error: "Add at least one invited email for specific-people share",
+          });
+          return;
+        }
+
+        const record = await storage.createShare(req.user!, {
+          scope,
+          workspaceId,
+          drawingId,
+          visibility,
+          permission,
+          allowedEmails,
+        });
+        if (!record) {
+          res.status(404).json({ error: "Workspace or drawing not found" });
+          return;
+        }
+        const baseUrl = getBaseUrl(req, config.publicUrl);
+        res.status(201).json({
+          share: {
+            ...record,
+            shareUrl: `${baseUrl}/?share=${encodeURIComponent(record.id)}`,
+          },
+        });
+      } catch (err) {
+        console.error("POST /api/shares error:", err);
+        res.status(500).json({ error: "Failed to create share link" });
+      }
+    },
+  );
+
+  app.patch(
+    "/api/shares/:shareId",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const shareId = sanitizeId(String(req.params.shareId ?? ""));
+        if (!shareId) {
+          res.status(400).json({ error: "Invalid shareId" });
+          return;
+        }
+        const patch: {
+          scope?: ShareScope;
+          drawingId?: string | null;
+          visibility?: ShareVisibility;
+          permission?: SharePermission;
+          allowedEmails?: string[];
+        } = {};
+        if (req.body?.scope === "workspace" || req.body?.scope === "drawing") {
+          patch.scope = req.body.scope;
+        }
+        if (typeof req.body?.drawingId === "string") {
+          patch.drawingId = sanitizeId(req.body.drawingId);
+        }
+        if (
+          req.body?.visibility === "public" ||
+          req.body?.visibility === "restricted"
+        ) {
+          patch.visibility = req.body.visibility;
+        }
+        if (req.body?.permission === "view" || req.body?.permission === "edit") {
+          patch.permission = req.body.permission;
+        }
+        if (Array.isArray(req.body?.allowedEmails)) {
+          patch.allowedEmails = req.body.allowedEmails as string[];
+        }
+        if (
+          patch.visibility === "restricted" &&
+          Array.isArray(patch.allowedEmails) &&
+          patch.allowedEmails.length === 0
+        ) {
+          res.status(400).json({
+            error: "Add at least one invited email for specific-people share",
+          });
+          return;
+        }
+
+        const updated = await storage.updateShare(req.user!.id, shareId, patch);
+        if (!updated) {
+          res.status(404).json({ error: "Share not found" });
+          return;
+        }
+        const baseUrl = getBaseUrl(req, config.publicUrl);
+        res.json({
+          share: {
+            ...updated,
+            shareUrl: `${baseUrl}/?share=${encodeURIComponent(updated.id)}`,
+          },
+        });
+      } catch (err) {
+        console.error("PATCH /api/shares/:shareId error:", err);
+        res.status(500).json({ error: "Failed to update share" });
+      }
+    },
+  );
+
+  app.delete(
+    "/api/shares/:shareId",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const shareId = sanitizeId(String(req.params.shareId ?? ""));
+        if (!shareId) {
+          res.status(400).json({ error: "Invalid shareId" });
+          return;
+        }
+        const shares = await storage.deleteShare(req.user!.id, shareId);
+        const baseUrl = getBaseUrl(req, config.publicUrl);
+        res.json({
+          shares: shares.map((s) => ({
+            ...s,
+            shareUrl: `${baseUrl}/?share=${encodeURIComponent(s.id)}`,
+          })),
+        });
+      } catch (err) {
+        console.error("DELETE /api/shares/:shareId error:", err);
+        res.status(500).json({ error: "Failed to revoke share" });
+      }
+    },
+  );
+
+  app.get("/api/shared/:shareId", async (req, res) => {
+    try {
+      const shareId = sanitizeId(String(req.params.shareId ?? ""));
+      if (!shareId) {
+        res.status(404).json({ error: "Share link not found" });
+        return;
+      }
+      const share = await storage.getShare(shareId);
+      if (!share) {
+        res.status(404).json({ error: "Share link not found or revoked" });
+        return;
+      }
+      const access = authorizeSharedAccess(req, res, share);
+      if (!access) {
+        return;
+      }
+
+      const workspacesIndex = await storage.ensureWorkspaces(share.ownerUserId);
+      const wsMeta = workspacesIndex.workspaces.find(
+        (w) => w.id === share.workspaceId,
+      );
+      if (!wsMeta) {
+        res.status(404).json({ error: "Shared workspace no longer exists" });
+        return;
+      }
+
+      const drawingsIndex = await storage.listDrawings(
+        share.ownerUserId,
+        share.workspaceId,
+      );
+      const allDrawings = drawingsIndex?.drawings ?? [];
+
+      if (share.scope === "drawing") {
+        const target = share.drawingId
+          ? allDrawings.find((d) => d.id === share.drawingId)
+          : undefined;
+        if (!target) {
+          res.status(404).json({ error: "Shared drawing no longer exists" });
+          return;
+        }
+        const initialDrawing = await storage.getDrawing(
+          share.ownerUserId,
+          share.workspaceId,
+          target.id,
+        );
+        res.json({
+          share: {
+            ...toPublicShareView(share, access.user?.email),
+            workspaceName: wsMeta.name,
+            drawingTitle: target.title,
+          },
+          drawings: [target],
+          initialDrawing,
+        });
+        return;
+      }
+
+      const requestedDwgId =
+        typeof req.query.drawingId === "string"
+          ? sanitizeId(req.query.drawingId)
+          : null;
+      const targetMeta =
+        (requestedDwgId && allDrawings.find((d) => d.id === requestedDwgId)) ||
+        allDrawings[0] ||
+        null;
+      const initialDrawing = targetMeta
+        ? await storage.getDrawing(
+            share.ownerUserId,
+            share.workspaceId,
+            targetMeta.id,
+          )
+        : null;
+
+      res.json({
+        share: {
+          ...toPublicShareView(share, access.user?.email),
+          workspaceName: wsMeta.name,
+        },
+        drawings: allDrawings,
+        initialDrawing,
+      });
+    } catch (err) {
+      console.error("GET /api/shared/:shareId error:", err);
+      res.status(500).json({ error: "Failed to load shared content" });
+    }
+  });
+
+  app.get("/api/shared/:shareId/drawings/:drawingId", async (req, res) => {
+    try {
+      const shareId = sanitizeId(String(req.params.shareId ?? ""));
+      const drawingId = sanitizeId(String(req.params.drawingId ?? ""));
+      if (!shareId || !drawingId) {
+        res.status(400).json({ error: "Invalid ID" });
+        return;
+      }
+      const share = await storage.getShare(shareId);
+      if (!share) {
+        res.status(404).json({ error: "Share link not found or revoked" });
+        return;
+      }
+      const access = authorizeSharedAccess(req, res, share);
+      if (!access) {
+        return;
+      }
+      if (share.scope === "drawing" && share.drawingId !== drawingId) {
+        res.status(403).json({ error: "Drawing is outside this share scope" });
+        return;
+      }
+      const data = await storage.getDrawing(
+        share.ownerUserId,
+        share.workspaceId,
+        drawingId,
+      );
+      if (!data) {
+        res.status(404).json({ error: "Drawing not found" });
+        return;
+      }
+      res.json(data);
+    } catch (err) {
+      console.error("GET /api/shared/:shareId/drawings/:drawingId error:", err);
+      res.status(500).json({ error: "Failed to load shared drawing" });
+    }
+  });
+
+  app.put("/api/shared/:shareId/drawings/:drawingId", async (req, res) => {
+    try {
+      const shareId = sanitizeId(String(req.params.shareId ?? ""));
+      const drawingId = sanitizeId(String(req.params.drawingId ?? ""));
+      if (!shareId || !drawingId) {
+        res.status(400).json({ error: "Invalid ID" });
+        return;
+      }
+      const share = await storage.getShare(shareId);
+      if (!share) {
+        res.status(404).json({ error: "Share link not found or revoked" });
+        return;
+      }
+      const access = authorizeSharedAccess(req, res, share);
+      if (!access) {
+        return;
+      }
+      if (share.permission !== "edit") {
+        res.status(403).json({ error: "This share link is view-only" });
+        return;
+      }
+      if (share.scope === "drawing" && share.drawingId !== drawingId) {
+        res.status(403).json({ error: "Drawing is outside this share scope" });
+        return;
+      }
+
+      const elements = Array.isArray(req.body?.elements)
+        ? (req.body.elements as unknown[])
+        : [];
+      const appState =
+        req.body?.appState && typeof req.body.appState === "object"
+          ? (req.body.appState as Record<string, unknown>)
+          : undefined;
+      const files =
+        req.body?.files && typeof req.body.files === "object"
+          ? (req.body.files as Record<string, unknown>)
+          : undefined;
+      const title =
+        typeof req.body?.title === "string" ? req.body.title : undefined;
+
+      const meta = await storage.saveDrawing(
+        share.ownerUserId,
+        share.workspaceId,
+        drawingId,
+        { title, elements, appState, files },
+      );
+      if (!meta) {
+        res.status(404).json({ error: "Drawing not found" });
+        return;
+      }
+      res.json(meta);
+    } catch (err) {
+      console.error("PUT /api/shared/:shareId/drawings/:drawingId error:", err);
+      res.status(500).json({ error: "Failed to save shared drawing" });
+    }
+  });
+
+  app.post("/api/shared/:shareId/drawings", async (req, res) => {
+    try {
+      const shareId = sanitizeId(String(req.params.shareId ?? ""));
+      if (!shareId) {
+        res.status(400).json({ error: "Invalid shareId" });
+        return;
+      }
+      const share = await storage.getShare(shareId);
+      if (!share) {
+        res.status(404).json({ error: "Share link not found or revoked" });
+        return;
+      }
+      const access = authorizeSharedAccess(req, res, share);
+      if (!access) {
+        return;
+      }
+      if (share.scope !== "workspace" || share.permission !== "edit") {
+        res.status(403).json({
+          error: "Creating new pages requires an editable workspace share",
+        });
+        return;
+      }
+      const title = typeof req.body?.title === "string" ? req.body.title : "";
+      const elements = Array.isArray(req.body?.elements)
+        ? (req.body.elements as unknown[])
+        : [];
+      const appState =
+        req.body?.appState && typeof req.body.appState === "object"
+          ? (req.body.appState as Record<string, unknown>)
+          : undefined;
+      const files =
+        req.body?.files && typeof req.body.files === "object"
+          ? (req.body.files as Record<string, unknown>)
+          : undefined;
+      const meta = await storage.createDrawing(
+        share.ownerUserId,
+        share.workspaceId,
+        { title, elements, appState, files },
+      );
+      if (!meta) {
+        res.status(404).json({ error: "Shared workspace not found" });
+        return;
+      }
+      res.status(201).json(meta);
+    } catch (err) {
+      console.error("POST /api/shared/:shareId/drawings error:", err);
+      res.status(500).json({ error: "Failed to create shared page" });
+    }
+  });
 
   if (config.staticDir && fs.existsSync(config.staticDir)) {
     app.use(

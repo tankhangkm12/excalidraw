@@ -2,10 +2,8 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   getDrivePickerConfig,
   listDrawings,
-  listGoogleDriveFiles,
   readGoogleDriveFile,
   type DrawingMeta,
-  type DriveFileMeta,
   type WorkspaceMeta,
 } from "./cloudApi";
 import { getCachedDrawingsList, setCachedDrawingsList } from "./cloudCache";
@@ -106,11 +104,7 @@ export const LoadDrawingModal: React.FC<{
   const [cloudDrawings, setCloudDrawings] = useState<DrawingMeta[]>([]);
   const [loadingCloud, setLoadingCloud] = useState(false);
 
-  const [driveFiles, setDriveFiles] = useState<DriveFileMeta[]>([]);
-  const [driveNeedsAuth, setDriveNeedsAuth] = useState(false);
-  const [loadingDrive, setLoadingDrive] = useState(false);
   const [openingPicker, setOpeningPicker] = useState(false);
-  const [pickerConfigured, setPickerConfigured] = useState<boolean | null>(null);
   const [importAsNew, setImportAsNew] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -144,44 +138,18 @@ export const LoadDrawingModal: React.FC<{
     [userId],
   );
 
-  const refreshDriveList = useCallback(async () => {
-    setLoadingDrive(true);
-    setError(null);
-    setDriveNeedsAuth(false);
-    try {
-      const [files, pickerCfg] = await Promise.all([
-        listGoogleDriveFiles(),
-        getDrivePickerConfig().catch(() => null),
-      ]);
-      setDriveFiles(files);
-      if (pickerCfg) {
-        setPickerConfigured(pickerCfg.pickerConfigured);
-      }
-    } catch (err: any) {
-      if (err?.status === 403) {
-        setDriveNeedsAuth(true);
-      } else {
-        setError(err.message || "Failed to list Google Drive files");
-      }
-    } finally {
-      setLoadingDrive(false);
-    }
-  }, []);
-
   useEffect(() => {
     if (!isOpen) return;
     if (tab === "cloud" && selectedWsId) {
       refreshCloudList(selectedWsId);
-    } else if (tab === "drive") {
-      refreshDriveList();
     }
-  }, [isOpen, tab, selectedWsId, refreshCloudList, refreshDriveList]);
+  }, [isOpen, tab, selectedWsId, refreshCloudList]);
 
   if (!isOpen) {
     return null;
   }
 
-  const handleConnectDrive = () => {
+  const handleConnectDriveAndPick = () => {
     const popup = window.open(
       "/api/auth/google/drive?popup=1",
       "excalidraw_google_drive",
@@ -195,7 +163,7 @@ export const LoadDrawingModal: React.FC<{
       if (ev.origin !== window.location.origin) return;
       if (ev.data?.type === "excalidraw_drive_connected") {
         window.removeEventListener("message", handler);
-        refreshDriveList();
+        void handleOpenDrivePicker();
       } else if (ev.data?.type === "excalidraw_drive_error") {
         window.removeEventListener("message", handler);
         setError(`Google Drive authorization failed: ${ev.data.error}`);
@@ -224,11 +192,8 @@ export const LoadDrawingModal: React.FC<{
     setError(null);
     try {
       const cfg = await getDrivePickerConfig();
-      setPickerConfigured(cfg.pickerConfigured);
       if (!cfg.pickerConfigured) {
-        setError(
-          "Google Drive Picker needs GOOGLE_PICKER_API_KEY configured on the server. Use \"Open Google Drive ↗\" or select a saved drawing below.",
-        );
+        setError("Google Picker API key is not configured on the server.");
         return;
       }
       await ensureGooglePickerLoaded();
@@ -258,7 +223,7 @@ export const LoadDrawingModal: React.FC<{
       picker.setVisible(true);
     } catch (err: any) {
       if (err?.status === 403) {
-        setDriveNeedsAuth(true);
+        handleConnectDriveAndPick();
       } else {
         setError(err?.message || "Could not open Google Drive Picker");
       }
@@ -270,7 +235,7 @@ export const LoadDrawingModal: React.FC<{
   return (
     <div className="load-modal-backdrop" onMouseDown={onClose}>
       <div
-        className="load-modal-card"
+        className={`load-modal-card ${tab === "cloud" ? "is-wide" : ""}`}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="load-modal-header">
@@ -338,7 +303,7 @@ export const LoadDrawingModal: React.FC<{
                 Refresh
               </button>
             </div>
-            <div className="load-modal-list">
+            <div className="load-modal-cloud-grid">
               {loadingCloud && cloudDrawings.length === 0 ? (
                 <div className="load-modal-empty">Loading S3 drawings...</div>
               ) : cloudDrawings.length === 0 ? (
@@ -347,13 +312,11 @@ export const LoadDrawingModal: React.FC<{
                 </div>
               ) : (
                 cloudDrawings.map((d) => (
-                  <div key={d.id} className="load-modal-row">
-                    <div className="load-modal-row-info">
+                  <div key={d.id} className="load-modal-cloud-card">
+                    <div className="load-modal-cloud-card-info">
                       <strong>{d.title}</strong>
-                      <span>
-                        {d.elementCount} items ·{" "}
-                        {new Date(d.updatedAt).toLocaleString()}
-                      </span>
+                      <span>{d.elementCount} items</span>
+                      <span>{new Date(d.updatedAt).toLocaleString()}</span>
                     </div>
                     <button
                       type="button"
@@ -379,120 +342,29 @@ export const LoadDrawingModal: React.FC<{
         )}
 
         {tab === "drive" && (
-          <div className="load-modal-body">
-            {driveNeedsAuth ? (
-              <div className="load-modal-drive-connect">
-                <p>
-                  Connect your Google Drive to pick and load your saved{" "}
-                  <code>.excalidraw</code> files.
-                </p>
-                <div className="load-modal-drive-actions">
-                  <button
-                    type="button"
-                    className="load-modal-primary"
-                    onClick={handleConnectDrive}
-                  >
-                    Connect Google Drive
-                  </button>
-                  <a
-                    href="https://drive.google.com"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="load-modal-link-btn"
-                  >
-                    Open Google Drive ↗
-                  </a>
-                </div>
-              </div>
-            ) : (
-              <>
-                <div className="load-modal-drive-bar">
-                  <button
-                    type="button"
-                    className="load-modal-action"
-                    disabled={openingPicker}
-                    onClick={handleOpenDrivePicker}
-                    title={
-                      pickerConfigured === false
-                        ? "Requires GOOGLE_PICKER_API_KEY on server"
-                        : "Browse Google Drive using Google Picker"
-                    }
-                  >
-                    {openingPicker ? "Opening Picker..." : "Pick from Google Drive"}
-                  </button>
-                  <a
-                    href="https://drive.google.com"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="load-modal-link-btn"
-                  >
-                    Open Google Drive ↗
-                  </a>
-                </div>
-                <div className="load-modal-toolbar">
-                  <label className="load-modal-checkbox">
-                    <input
-                      type="checkbox"
-                      checked={importAsNew}
-                      onChange={(e) => setImportAsNew(e.target.checked)}
-                    />
-                    Create as a new drawing in current workspace
-                  </label>
-                  <button
-                    type="button"
-                    className="load-modal-refresh"
-                    onClick={refreshDriveList}
-                  >
-                    Refresh
-                  </button>
-                </div>
-                <div className="load-modal-list">
-                  {loadingDrive ? (
-                    <div className="load-modal-empty">
-                      Loading Google Drive files...
-                    </div>
-                  ) : driveFiles.length === 0 ? (
-                    <div className="load-modal-empty">
-                      No <code>.excalidraw</code> files found in Google Drive yet.
-                    </div>
-                  ) : (
-                    driveFiles.map((f) => (
-                      <div key={f.id} className="load-modal-row">
-                        <div className="load-modal-row-info">
-                          <strong>{f.name}</strong>
-                          <span>
-                            {f.modifiedTime
-                              ? new Date(f.modifiedTime).toLocaleString()
-                              : "Google Drive"}
-                          </span>
-                        </div>
-                        <div className="load-modal-row-actions">
-                          {f.webViewLink && (
-                            <a
-                              href={f.webViewLink}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="load-modal-row-link"
-                              title="Open in Google Drive"
-                            >
-                              Drive ↗
-                            </a>
-                          )}
-                          <button
-                            type="button"
-                            className="load-modal-action"
-                            disabled={busyId === f.id}
-                            onClick={() => handleOpenDriveFile(f)}
-                          >
-                            {busyId === f.id ? "Opening..." : "Open"}
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </>
-            )}
+          <div className="load-modal-body load-modal-disk">
+            <label className="load-modal-checkbox load-modal-drive-toggle">
+              <input
+                type="checkbox"
+                checked={importAsNew}
+                onChange={(e) => setImportAsNew(e.target.checked)}
+              />
+              Create as a new drawing in current workspace
+            </label>
+            <div>
+              <button
+                type="button"
+                className="load-modal-primary"
+                disabled={openingPicker || busyId !== null}
+                onClick={handleOpenDrivePicker}
+              >
+                {openingPicker
+                  ? "Opening..."
+                  : busyId
+                    ? "Loading..."
+                    : "Google Drive"}
+              </button>
+            </div>
           </div>
         )}
 

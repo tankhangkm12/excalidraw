@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React from "react";
 
 import { Card } from "@excalidraw/excalidraw/components/Card";
 import { IconButton } from "@excalidraw/excalidraw/components/IconButton";
@@ -24,14 +24,8 @@ const CloudS3Icon = (
 export const ExportToCloudS3: React.FC<{
   workspaceName?: string;
   drawingTitle?: string;
-  onSaveToCloud: () => Promise<void>;
-  onSuccess: () => void;
-  onError: (error: Error) => void;
-}> = ({ workspaceName, drawingTitle, onSaveToCloud, onSuccess, onError }) => {
-  const [saving, setSaving] = useState(false);
-
-  const label = saving ? "Saving..." : "Save to Cloud";
-
+  onRequestSaveToCloud: () => void;
+}> = ({ workspaceName, drawingTitle, onRequestSaveToCloud }) => {
   return (
     <Card color="primary">
       <div className="Card-icon">{CloudS3Icon}</div>
@@ -43,28 +37,10 @@ export const ExportToCloudS3: React.FC<{
       <IconButton
         className="Card-button"
         type="button"
-        title={label}
-        aria-label={label}
+        title="Save to Cloud"
+        aria-label="Save to Cloud"
         showAriaLabel={true}
-        onClick={async () => {
-          if (saving) {
-            return;
-          }
-          setSaving(true);
-          try {
-            await onSaveToCloud();
-            onSuccess();
-          } catch (error: any) {
-            console.error(error);
-            onError(
-              error instanceof Error
-                ? error
-                : new Error("Could not save to Cloud (S3)."),
-            );
-          } finally {
-            setSaving(false);
-          }
-        }}
+        onClick={onRequestSaveToCloud}
       />
     </Card>
   );

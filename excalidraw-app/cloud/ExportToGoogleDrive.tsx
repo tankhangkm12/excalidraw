@@ -1,10 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { Card } from "@excalidraw/excalidraw/components/Card";
 import { IconButton } from "@excalidraw/excalidraw/components/IconButton";
-import { serializeAsJSON } from "@excalidraw/excalidraw/data/json";
-import type { NonDeletedExcalidrawElement } from "@excalidraw/element/types";
-import type { AppState, BinaryFiles } from "@excalidraw/excalidraw/types";
-import { getDriveStatus, saveToGoogleDrive } from "./cloudApi";
 
 const GoogleDriveIcon = (
   <svg viewBox="0 0 87.3 78" width="40" height="36" aria-hidden="true">
@@ -36,103 +32,22 @@ const GoogleDriveIcon = (
 );
 
 export const ExportToGoogleDrive: React.FC<{
-  elements: readonly NonDeletedExcalidrawElement[];
-  appState: Partial<AppState>;
-  files: BinaryFiles;
-  name: string;
-  onError: (error: Error) => void;
-  onSuccess: (result: { name: string; webViewLink: string }) => void;
-}> = ({ elements, appState, files, name, onError, onSuccess }) => {
-  const [connected, setConnected] = useState<boolean | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [savedLink, setSavedLink] = useState<string | null>(null);
-
-  useEffect(() => {
-    getDriveStatus()
-      .then((ok) => setConnected(ok))
-      .catch(() => setConnected(false));
-  }, []);
-
-  const performSave = async () => {
-    setSaving(true);
-    setSavedLink(null);
-    try {
-      const content = serializeAsJSON(elements, appState, files, "local");
-      const res = await saveToGoogleDrive(name || "Untitled", content);
-      setConnected(true);
-      setSavedLink(res.webViewLink);
-      onSuccess(res);
-    } catch (err: any) {
-      if (err?.status === 403) {
-        const popup = window.open(
-          "/api/auth/google/drive?popup=1",
-          "excalidraw_google_drive",
-          "width=520,height=640",
-        );
-        if (!popup) {
-          window.location.href = "/api/auth/google/drive";
-          return;
-        }
-        const handler = async (ev: MessageEvent) => {
-          if (ev.origin !== window.location.origin) return;
-          if (ev.data?.type === "excalidraw_drive_connected") {
-            window.removeEventListener("message", handler);
-            try {
-              const content = serializeAsJSON(elements, appState, files, "local");
-              const res = await saveToGoogleDrive(name || "Untitled", content);
-              setConnected(true);
-              setSavedLink(res.webViewLink);
-              onSuccess(res);
-            } catch (uploadErr: any) {
-              onError(uploadErr);
-            } finally {
-              setSaving(false);
-            }
-          } else if (ev.data?.type === "excalidraw_drive_error") {
-            window.removeEventListener("message", handler);
-            setSaving(false);
-            onError(new Error(`Google Drive authorization failed: ${ev.data.error}`));
-          }
-        };
-        window.addEventListener("message", handler);
-        return;
-      }
-      onError(err instanceof Error ? err : new Error(String(err)));
-    } finally {
-      setSaving(false);
-    }
-  };
-
+  onRequestSaveToDrive: () => void;
+}> = ({ onRequestSaveToDrive }) => {
   return (
     <Card color="primary">
       <div className="Card-icon">{GoogleDriveIcon}</div>
       <h2>Google Drive</h2>
       <div className="Card-details">
-        {savedLink ? (
-          <span>
-            Saved!{" "}
-            <a href={savedLink} target="_blank" rel="noopener noreferrer">
-              Open in Google Drive
-            </a>
-          </span>
-        ) : (
-          "Save a copy of this drawing to your Google Drive Excalidraw folder."
-        )}
+        Save a copy of this drawing to your Google Drive Excalidraw folder.
       </div>
       <IconButton
         className="Card-button"
         type="button"
-        title={
-          saving
-            ? "Saving..."
-            : connected === false
-              ? "Connect & Save to Drive"
-              : "Save to Drive"
-        }
+        title="Save to Drive"
         aria-label="Save to Google Drive"
         showAriaLabel={true}
-        onClick={performSave}
-        disabled={saving}
+        onClick={onRequestSaveToDrive}
       />
     </Card>
   );

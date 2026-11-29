@@ -71,6 +71,49 @@ export interface DriveTokenData {
   updatedAt: string;
 }
 
+export type ShareScope = "drawing" | "workspace";
+export type ShareVisibility = "public" | "restricted";
+export type SharePermission = "view" | "edit";
+
+export interface ShareRecord {
+  id: string;
+  ownerUserId: string;
+  ownerName: string;
+  ownerEmail: string;
+  scope: ShareScope;
+  workspaceId: string;
+  workspaceName: string;
+  drawingId: string | null;
+  drawingTitle: string | null;
+  visibility: ShareVisibility;
+  permission: SharePermission;
+  allowedEmails: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SharesIndex {
+  shares: ShareRecord[];
+}
+
+function normalizeAllowedEmails(emails: unknown): string[] {
+  if (!Array.isArray(emails)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of emails) {
+    if (typeof raw !== "string") continue;
+    const email = raw.trim().toLowerCase();
+    if (!email || !email.includes("@") || email.length > 254 || seen.has(email)) {
+      continue;
+    }
+    seen.add(email);
+    out.push(email);
+  }
+  return out;
+}
+
 export class WorkspaceStorage {
   private readonly client: S3Client;
   private readonly bucket: string;
@@ -124,6 +167,14 @@ export class WorkspaceStorage {
 
   private fileKey(userId: string, workspaceId: string, fileId: string): string {
     return `${this.workspacePrefix(userId, workspaceId)}/files/${fileId}.json`;
+  }
+
+  private sharesIndexKey(userId: string): string {
+    return `${this.userPrefix(userId)}/shares.json`;
+  }
+
+  private shareRecordKey(shareId: string): string {
+    return this.k(`shares/${shareId}.json`);
   }
 
   async checkHealth(): Promise<boolean> {
@@ -711,5 +762,173 @@ export class WorkspaceStorage {
         Key: this.driveTokenKey(userId),
       }),
     );
+  }
+
+  async listShares(userId: string): Promise<ShareRecord[]> {
+    const index = await this.getJson<SharesIndex>(this.sharesIndexKey(userId));
+    return index?.shares ?? [];
+  }
+
+  async getShare(shareId: string): Promise<ShareRecord | null> {
+    const safeId = sanitizeId(shareId);
+    if (!safeId) {
+      return null;
+    }
+    return this.getJson<ShareRecord>(this.shareRecordKey(safeId));
+  }
+
+  async createShare(
+    owner: SessionUser,
+    input: {
+      scope: ShareScope;
+      workspaceId: string;
+      drawingId?: string | null;
+      visibility: ShareVisibility;
+      permission: SharePermission;
+      allowedEmails?: string[];
+    },
+  ): Promise<ShareRecord | null> {
+    const wsId = sanitizeId(input.workspaceId);
+    if (!wsId) {
+      return null;
+    }
+    const workspacesIndex = await this.ensureWorkspaces(owner.id);
+    const ws = workspacesIndex.workspaces.find((w) => w.id === wsId);
+    if (!ws) {
+      return null;
+    }
+
+    let drawingId: string | null = null;
+    let drawingTitle: string | null = null;
+    if (input.scope === "drawing") {
+      const safeDwgId = input.drawingId ? sanitizeId(input.drawingId) : null;
+      if (!safeDwgId) {
+        return null;
+      }
+      const drawingsIndex = await this.listDrawings(owner.id, wsId);
+      const dwg = drawingsIndex?.drawings.find((d) => d.id === safeDwgId);
+      if (!dwg) {
+        return null;
+      }
+      drawingId = dwg.id;
+      drawingTitle = dwg.title;
+    }
+
+    const now = new Date().toISOString();
+    const record: ShareRecord = {
+      id: newId("shr"),
+      ownerUserId: owner.id,
+      ownerName: owner.name,
+      ownerEmail: owner.email,
+      scope: input.scope,
+      workspaceId: ws.id,
+      workspaceName: ws.name,
+      drawingId,
+      drawingTitle,
+      visibility: input.visibility,
+      permission: input.permission,
+      allowedEmails:
+        input.visibility === "restricted"
+          ? normalizeAllowedEmails(input.allowedEmails)
+          : [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await this.putJson(this.shareRecordKey(record.id), record);
+    const existing = await this.listShares(owner.id);
+    existing.unshift(record);
+    await this.putJson(this.sharesIndexKey(owner.id), {
+      shares: existing,
+    } satisfies SharesIndex);
+    return record;
+  }
+
+  async updateShare(
+    userId: string,
+    shareId: string,
+    patch: {
+      scope?: ShareScope;
+      drawingId?: string | null;
+      visibility?: ShareVisibility;
+      permission?: SharePermission;
+      allowedEmails?: string[];
+    },
+  ): Promise<ShareRecord | null> {
+    const safeId = sanitizeId(shareId);
+    if (!safeId) {
+      return null;
+    }
+    const existing = await this.getJson<ShareRecord>(this.shareRecordKey(safeId));
+    if (!existing || existing.ownerUserId !== userId) {
+      return null;
+    }
+
+    if (patch.scope === "workspace") {
+      existing.scope = "workspace";
+      existing.drawingId = null;
+      existing.drawingTitle = null;
+    } else if (patch.scope === "drawing") {
+      const safeDwgId = patch.drawingId
+        ? sanitizeId(patch.drawingId)
+        : existing.drawingId;
+      if (!safeDwgId) {
+        return null;
+      }
+      const drawingsIndex = await this.listDrawings(userId, existing.workspaceId);
+      const dwg = drawingsIndex?.drawings.find((d) => d.id === safeDwgId);
+      if (!dwg) {
+        return null;
+      }
+      existing.scope = "drawing";
+      existing.drawingId = dwg.id;
+      existing.drawingTitle = dwg.title;
+    }
+
+    if (patch.visibility === "public" || patch.visibility === "restricted") {
+      existing.visibility = patch.visibility;
+    }
+    if (patch.permission === "view" || patch.permission === "edit") {
+      existing.permission = patch.permission;
+    }
+    if (existing.visibility === "restricted") {
+      if (patch.allowedEmails !== undefined) {
+        existing.allowedEmails = normalizeAllowedEmails(patch.allowedEmails);
+      }
+    } else {
+      existing.allowedEmails = [];
+    }
+    existing.updatedAt = new Date().toISOString();
+
+    await this.putJson(this.shareRecordKey(safeId), existing);
+    const list = await this.listShares(userId);
+    const next = list.map((s) => (s.id === existing.id ? existing : s));
+    await this.putJson(this.sharesIndexKey(userId), {
+      shares: next,
+    } satisfies SharesIndex);
+    return existing;
+  }
+
+  async deleteShare(userId: string, shareId: string): Promise<ShareRecord[]> {
+    const safeId = sanitizeId(shareId);
+    const list = await this.listShares(userId);
+    if (safeId) {
+      const target = await this.getJson<ShareRecord>(this.shareRecordKey(safeId));
+      if (target && target.ownerUserId === userId) {
+        await this.client
+          .send(
+            new DeleteObjectCommand({
+              Bucket: this.bucket,
+              Key: this.shareRecordKey(safeId),
+            }),
+          )
+          .catch(() => {});
+      }
+    }
+    const remaining = list.filter((s) => s.id !== safeId);
+    await this.putJson(this.sharesIndexKey(userId), {
+      shares: remaining,
+    } satisfies SharesIndex);
+    return remaining;
   }
 }

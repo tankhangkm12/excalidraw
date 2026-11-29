@@ -9,7 +9,6 @@ import {
   useExcalidrawAPI,
 } from "@excalidraw/excalidraw";
 import { trackEvent } from "@excalidraw/excalidraw/analytics";
-import { getDefaultAppState } from "@excalidraw/excalidraw/appState";
 import {
   CommandPalette,
   DEFAULT_CATEGORIES,
@@ -17,7 +16,6 @@ import {
 import { ErrorDialog } from "@excalidraw/excalidraw/components/ErrorDialog";
 import { OverwriteConfirmDialog } from "@excalidraw/excalidraw/components/OverwriteConfirm/OverwriteConfirm";
 import { openConfirmModal } from "@excalidraw/excalidraw/components/OverwriteConfirm/OverwriteConfirmState";
-import { ShareableLinkDialog } from "@excalidraw/excalidraw/components/ShareableLinkDialog";
 import Trans from "@excalidraw/excalidraw/components/Trans";
 import {
   APP_NAME,
@@ -35,7 +33,7 @@ import {
 import polyfill from "@excalidraw/excalidraw/polyfill";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadFromBlob } from "@excalidraw/excalidraw/data/blob";
-import { serializeAsJSON } from "@excalidraw/excalidraw/data/json";
+import { saveAsJSON, serializeAsJSON } from "@excalidraw/excalidraw/data/json";
 import { t } from "@excalidraw/excalidraw/i18n";
 
 import {
@@ -99,7 +97,6 @@ import { AppWelcomeScreen } from "./components/AppWelcomeScreen";
 import { TopErrorBoundary } from "./components/TopErrorBoundary";
 
 import {
-  exportToBackend,
   getCollaborationLinkData,
   importFromBackend,
   isCollaborationLink,
@@ -135,8 +132,15 @@ import { AIComponents } from "./components/AI";
 import { CloudLoginScreen } from "./cloud/CloudLoginScreen";
 import { ExportToCloudS3 } from "./cloud/ExportToCloudS3";
 import { ExportToGoogleDrive } from "./cloud/ExportToGoogleDrive";
+import { ExportToImageCard } from "./cloud/ExportToImageCard";
 import { LoadDrawingModal } from "./cloud/LoadDrawingModal";
 import { McpModal } from "./cloud/McpModal";
+import { SaveNameModal, type SaveTargetKind } from "./cloud/SaveNameModal";
+import { ShareCloudModal } from "./cloud/ShareCloudModal";
+import {
+  PENDING_SHARE_STORAGE_KEY,
+  SharedViewer,
+} from "./cloud/SharedViewer";
 import {
   clearMemoryCache,
   deleteCachedDrawing,
@@ -426,6 +430,10 @@ const ExcalidrawWrapper = ({
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("idle");
   const [isMcpModalOpen, setIsMcpModalOpen] = useState(false);
   const [isLoadModalOpen, setIsLoadModalOpen] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [saveModalTarget, setSaveModalTarget] = useState<SaveTargetKind | null>(
+    null,
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const activeTargetRef = useRef<{
@@ -943,127 +951,209 @@ const ExcalidrawWrapper = ({
     [activeDrawingId, activeWorkspaceId, openCloudDrawing, user.id],
   );
 
-  const handleManualSave = useCallback(async () => {
-    if (!excalidrawAPI || !activeTargetRef.current.drawingId) {
-      return;
-    }
-    const { workspaceId, drawingId } = activeTargetRef.current;
-    const elements = excalidrawAPI.getSceneElementsIncludingDeleted();
-    const appState = excalidrawAPI.getAppState();
-    const files = excalidrawAPI.getFiles();
-
-    const unsavedFiles: Record<string, any> = {};
-    for (const [fileId, fileData] of Object.entries(files)) {
-      if (!savedFileIdsRef.current.has(fileId)) {
-        unsavedFiles[fileId] = fileData;
-      }
-    }
-
-    setSyncStatus("saving");
-    try {
-      const appStatePatch = {
-        viewBackgroundColor: appState.viewBackgroundColor,
-        gridSize: appState.gridSize,
-        gridStep: appState.gridStep,
-        gridModeEnabled: appState.gridModeEnabled,
-        name: appState.name,
-      };
-      const updated = await saveDrawing(workspaceId, drawingId, {
-        elements,
-        appState: appStatePatch,
-        files: Object.keys(unsavedFiles).length ? unsavedFiles : undefined,
-      });
-      for (const fileId of Object.keys(unsavedFiles)) {
-        savedFileIdsRef.current.add(fileId);
-      }
-      loadedSnapshotHashRef.current = computeQuickSnapshotHash(
-        elements,
-        appState,
-        files,
-      );
-      dirtyLocalTargetsRef.current.delete(`${workspaceId}:${drawingId}`);
-      setCachedDrawing(user.id, workspaceId, drawingId, {
-        meta: updated,
-        scene: {
-          type: "excalidraw",
-          version: 2,
-          elements: [...elements],
-          appState: appStatePatch,
-          updatedAt: updated.updatedAt,
-        },
-        files,
-      });
-      setDrawings((prev) => {
-        const next = prev.map((d) => (d.id === updated.id ? updated : d));
-        setCachedDrawingsList(user.id, workspaceId, next);
-        return next;
-      });
-      setSyncStatus("saved");
-      excalidrawAPI.setToast({
-        message: `Saved "${updated.title}" to Cloud (S3)`,
-      });
-    } catch (err) {
-      console.error("Cloud save failed:", err);
-      setSyncStatus("error");
-      throw err;
-    }
-  }, [excalidrawAPI, user.id]);
-
-  const handleSaveCurrentToDrive = useCallback(async () => {
-    if (!excalidrawAPI) {
-      return;
-    }
-    const elements = excalidrawAPI.getSceneElements();
-    const appState = excalidrawAPI.getAppState();
-    const files = excalidrawAPI.getFiles();
-    const name = excalidrawAPI.getName() || "Untitled";
-    const content = serializeAsJSON(elements, appState, files, "local");
-
-    excalidrawAPI.setToast({ message: "Saving to Google Drive..." });
-    try {
-      const res = await saveToGoogleDrive(name, content);
-      excalidrawAPI.setToast({
-        message: `Saved "${res.name}" to Google Drive`,
-      });
-    } catch (err: any) {
-      if (err?.status === 403) {
-        const popup = window.open(
-          "/api/auth/google/drive?popup=1",
-          "excalidraw_google_drive",
-          "width=520,height=640",
-        );
-        if (!popup) {
-          cacheCurrentDrawingLocally();
-          window.location.href = "/api/auth/google/drive";
-          return;
-        }
-        const handler = async (ev: MessageEvent) => {
-          if (ev.origin !== window.location.origin) return;
-          if (ev.data?.type === "excalidraw_drive_connected") {
-            window.removeEventListener("message", handler);
-            try {
-              const res = await saveToGoogleDrive(name, content);
-              excalidrawAPI.setToast({
-                message: `Saved "${res.name}" to Google Drive`,
-              });
-            } catch (uploadErr: any) {
-              setErrorMessage(
-                uploadErr?.message || "Failed to save to Google Drive",
-              );
-            }
-          } else if (ev.data?.type === "excalidraw_drive_error") {
-            window.removeEventListener("message", handler);
-            setErrorMessage(
-              `Google Drive authorization failed: ${ev.data.error}`,
-            );
-          }
-        };
-        window.addEventListener("message", handler);
+  const handleManualSave = useCallback(
+    async (customTitle?: string) => {
+      if (!excalidrawAPI || !activeTargetRef.current.drawingId) {
         return;
       }
-      setErrorMessage(err?.message || "Failed to save to Google Drive");
-    }
-  }, [cacheCurrentDrawingLocally, excalidrawAPI]);
+      const { workspaceId, drawingId } = activeTargetRef.current;
+      const elements = excalidrawAPI.getSceneElementsIncludingDeleted();
+      const appState = excalidrawAPI.getAppState();
+      const files = excalidrawAPI.getFiles();
+      const targetTitle = customTitle?.trim() || appState.name || "Untitled";
+
+      const unsavedFiles: Record<string, any> = {};
+      for (const [fileId, fileData] of Object.entries(files)) {
+        if (!savedFileIdsRef.current.has(fileId)) {
+          unsavedFiles[fileId] = fileData;
+        }
+      }
+
+      setSyncStatus("saving");
+      try {
+        const appStatePatch = {
+          viewBackgroundColor: appState.viewBackgroundColor,
+          gridSize: appState.gridSize,
+          gridStep: appState.gridStep,
+          gridModeEnabled: appState.gridModeEnabled,
+          name: targetTitle,
+        };
+        const updated = await saveDrawing(workspaceId, drawingId, {
+          title: targetTitle,
+          elements,
+          appState: appStatePatch,
+          files: Object.keys(unsavedFiles).length ? unsavedFiles : undefined,
+        });
+        for (const fileId of Object.keys(unsavedFiles)) {
+          savedFileIdsRef.current.add(fileId);
+        }
+        const nextAppState = { ...appState, name: targetTitle };
+        loadedSnapshotHashRef.current = computeQuickSnapshotHash(
+          elements,
+          nextAppState,
+          files,
+        );
+        dirtyLocalTargetsRef.current.delete(`${workspaceId}:${drawingId}`);
+        setCachedDrawing(user.id, workspaceId, drawingId, {
+          meta: updated,
+          scene: {
+            type: "excalidraw",
+            version: 2,
+            elements: [...elements],
+            appState: appStatePatch,
+            updatedAt: updated.updatedAt,
+          },
+          files,
+        });
+        setDrawings((prev) => {
+          const next = prev.map((d) => (d.id === updated.id ? updated : d));
+          setCachedDrawingsList(user.id, workspaceId, next);
+          return next;
+        });
+        excalidrawAPI.updateScene({
+          appState: { name: targetTitle, openDialog: null },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+        setSyncStatus("saved");
+        excalidrawAPI.setToast({
+          message: `Saved "${updated.title}" to Cloud (S3)`,
+        });
+      } catch (err) {
+        console.error("Cloud save failed:", err);
+        setSyncStatus("error");
+        throw err;
+      }
+    },
+    [excalidrawAPI, user.id],
+  );
+
+  const handleSaveCurrentToDrive = useCallback(
+    async (customName?: string) => {
+      if (!excalidrawAPI) {
+        return;
+      }
+      const elements = excalidrawAPI.getSceneElements();
+      const appState = excalidrawAPI.getAppState();
+      const files = excalidrawAPI.getFiles();
+      const name =
+        customName?.trim() || excalidrawAPI.getName() || "Untitled";
+      const content = serializeAsJSON(
+        elements,
+        { ...appState, name },
+        files,
+        "local",
+      );
+
+      try {
+        const res = await saveToGoogleDrive(name, content);
+        excalidrawAPI.updateScene({
+          appState: { name, openDialog: null },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+        excalidrawAPI.setToast({
+          message: `Saved "${res.name}" to Google Drive`,
+        });
+      } catch (err: any) {
+        if (err?.status === 403) {
+          await new Promise<void>((resolve, reject) => {
+            const popup = window.open(
+              "/api/auth/google/drive?popup=1",
+              "excalidraw_google_drive",
+              "width=520,height=640",
+            );
+            if (!popup) {
+              cacheCurrentDrawingLocally();
+              window.location.href = "/api/auth/google/drive";
+              resolve();
+              return;
+            }
+            const handler = async (ev: MessageEvent) => {
+              if (ev.origin !== window.location.origin) return;
+              if (ev.data?.type === "excalidraw_drive_connected") {
+                window.removeEventListener("message", handler);
+                try {
+                  const res = await saveToGoogleDrive(name, content);
+                  excalidrawAPI.updateScene({
+                    appState: { name, openDialog: null },
+                    captureUpdate: CaptureUpdateAction.NEVER,
+                  });
+                  excalidrawAPI.setToast({
+                    message: `Saved "${res.name}" to Google Drive`,
+                  });
+                  resolve();
+                } catch (uploadErr: any) {
+                  reject(
+                    uploadErr instanceof Error
+                      ? uploadErr
+                      : new Error("Failed to save to Google Drive"),
+                  );
+                }
+              } else if (ev.data?.type === "excalidraw_drive_error") {
+                window.removeEventListener("message", handler);
+                reject(
+                  new Error(`Google Drive authorization failed: ${ev.data.error}`),
+                );
+              }
+            };
+            window.addEventListener("message", handler);
+          });
+          return;
+        }
+        throw err instanceof Error
+          ? err
+          : new Error(err?.message || "Failed to save to Google Drive");
+      }
+    },
+    [cacheCurrentDrawingLocally, excalidrawAPI],
+  );
+
+  const handleConfirmSaveName = useCallback(
+    async (target: SaveTargetKind, chosenName: string) => {
+      if (!excalidrawAPI) {
+        return;
+      }
+      if (target === "cloud") {
+        await handleManualSave(chosenName);
+        return;
+      }
+      if (target === "drive") {
+        await handleSaveCurrentToDrive(chosenName);
+        return;
+      }
+      if (target === "image") {
+        excalidrawAPI.updateScene({
+          appState: {
+            name: chosenName,
+            openDialog: { name: "imageExport" },
+          },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+        return;
+      }
+      if (target === "disk") {
+        const elements = excalidrawAPI.getSceneElementsIncludingDeleted();
+        const appState = excalidrawAPI.getAppState();
+        const files = excalidrawAPI.getFiles();
+        await saveAsJSON({
+          data: {
+            elements: elements as any,
+            appState: { ...appState, name: chosenName } as any,
+            files,
+          },
+          filename: chosenName,
+          fileHandle: null,
+        });
+        excalidrawAPI.updateScene({
+          appState: { name: chosenName, openDialog: null },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+        excalidrawAPI.setToast({
+          message: `Saved "${chosenName}.excalidraw"`,
+        });
+      }
+    },
+    [excalidrawAPI, handleManualSave, handleSaveCurrentToDrive],
+  );
 
   const handleSelectAnyCloudDrawing = useCallback(
     async (workspaceId: string, drawingId: string) => {
@@ -1453,6 +1543,15 @@ const ExcalidrawWrapper = ({
         event.preventDefault();
         event.stopPropagation();
         setIsLoadModalOpen(true);
+      } else if (
+        (event.ctrlKey || event.metaKey) &&
+        event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === "e"
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        setSaveModalTarget("image");
       }
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
@@ -1513,48 +1612,12 @@ const ExcalidrawWrapper = ({
     }
   };
 
-  const [latestShareableLink, setLatestShareableLink] = useState<string | null>(
-    null,
-  );
-
-  const onExportToBackend = async (
-    exportedElements: readonly NonDeletedExcalidrawElement[],
-    appState: Partial<AppState>,
-    files: BinaryFiles,
-  ) => {
-    if (exportedElements.length === 0) {
-      throw new Error(t("alerts.cannotExportEmptyCanvas"));
-    }
-    try {
-      const { url, errorMessage } = await exportToBackend(
-        exportedElements,
-        {
-          ...appState,
-          viewBackgroundColor: appState.exportBackground
-            ? appState.viewBackgroundColor
-            : getDefaultAppState().viewBackgroundColor,
-        },
-        files,
-      );
-
-      if (errorMessage) {
-        throw new Error(errorMessage);
-      }
-
-      if (url) {
-        setLatestShareableLink(url);
-      }
-    } catch (error: any) {
-      if (error.name !== "AbortError") {
-        const { width, height } = appState;
-        console.error(error, {
-          width,
-          height,
-          devicePixelRatio: window.devicePixelRatio,
-        });
-        throw new Error(error.message);
-      }
-    }
+  const onExportToBackend = async () => {
+    excalidrawAPI?.updateScene({
+      appState: { openDialog: null },
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+    setIsShareModalOpen(true);
   };
 
   const renderCustomStats = (
@@ -1676,8 +1739,9 @@ const ExcalidrawWrapper = ({
             toggleTheme: true,
             export: {
               onExportToBackend,
+              onSaveFileToDiskClick: () => setSaveModalTarget("disk"),
               renderCustomUI: excalidrawAPI
-                ? (elements, appState, files) => {
+                ? () => {
                     const activeWorkspace = workspaces.find(
                       (w) => w.id === activeWorkspaceId,
                     );
@@ -1686,45 +1750,24 @@ const ExcalidrawWrapper = ({
                     );
                     return (
                       <>
+                        <ExportToImageCard
+                          onRequestExportImage={() =>
+                            setSaveModalTarget("image")
+                          }
+                        />
                         <ExportToCloudS3
                           workspaceName={activeWorkspace?.name}
                           drawingTitle={
                             activeDrawing?.title || excalidrawAPI.getName()
                           }
-                          onSaveToCloud={handleManualSave}
-                          onError={(error) => {
-                            excalidrawAPI.updateScene({
-                              appState: {
-                                errorMessage: error.message,
-                              },
-                            });
-                          }}
-                          onSuccess={() => {
-                            excalidrawAPI.updateScene({
-                              appState: { openDialog: null },
-                            });
-                          }}
+                          onRequestSaveToCloud={() =>
+                            setSaveModalTarget("cloud")
+                          }
                         />
                         <ExportToGoogleDrive
-                          elements={elements}
-                          appState={appState}
-                          files={files}
-                          name={excalidrawAPI.getName()}
-                          onError={(error) => {
-                            excalidrawAPI.updateScene({
-                              appState: {
-                                errorMessage: error.message,
-                              },
-                            });
-                          }}
-                          onSuccess={(result) => {
-                            excalidrawAPI.updateScene({
-                              appState: { openDialog: null },
-                            });
-                            excalidrawAPI.setToast({
-                              message: `Saved "${result.name}" to Google Drive`,
-                            });
-                          }}
+                          onRequestSaveToDrive={() =>
+                            setSaveModalTarget("drive")
+                          }
                         />
                       </>
                     );
@@ -1762,22 +1805,21 @@ const ExcalidrawWrapper = ({
                 onCreateDrawing={handleCreateDrawing}
                 onRenameDrawing={handleRenameDrawing}
                 onDeleteDrawing={handleDeleteDrawing}
-                onManualSave={() => {
-                  void handleManualSave().catch((err: any) =>
-                    setErrorMessage(err?.message || "Failed to save to Cloud (S3)"),
-                  );
-                }}
+                onManualSave={() => setSaveModalTarget("cloud")}
                 onOpenLoadModal={() => setIsLoadModalOpen(true)}
-                onOpenMcp={() => setIsMcpModalOpen(true)}
                 onLogout={onLogout}
               />
               {collabError.message && <CollabError collabError={collabError} />}
               {collabAPI && isCollabAvailable && (
                 <LiveCollaborationTrigger
                   isCollaborating={isCollaborating}
-                  onSelect={() =>
-                    setShareDialogState({ isOpen: true, type: "share" })
-                  }
+                  onSelect={() => {
+                    if (isCollaborating) {
+                      setShareDialogState({ isOpen: true, type: "share" });
+                    } else {
+                      setIsShareModalOpen(true);
+                    }
+                  }}
                   editorInterface={editorInterface}
                 />
               )}
@@ -1846,31 +1888,14 @@ const ExcalidrawWrapper = ({
             {t("alerts.localStorageQuotaExceeded")}
           </div>
         )}
-        {latestShareableLink && (
-          <ShareableLinkDialog
-            link={latestShareableLink}
-            onCloseRequest={() => setLatestShareableLink(null)}
-            setErrorMessage={setErrorMessage}
-          />
-        )}
         {excalidrawAPI && !isCollabDisabled && (
           <Collab excalidrawAPI={excalidrawAPI} />
         )}
 
         <ShareDialog
           collabAPI={collabAPI}
-          onExportToBackend={async () => {
-            if (excalidrawAPI) {
-              try {
-                await onExportToBackend(
-                  excalidrawAPI.getSceneElements(),
-                  excalidrawAPI.getAppState(),
-                  excalidrawAPI.getFiles(),
-                );
-              } catch (error: any) {
-                setErrorMessage(error.message);
-              }
-            }
+          onExportToBackend={() => {
+            setIsShareModalOpen(true);
           }}
         />
 
@@ -1954,12 +1979,21 @@ const ExcalidrawWrapper = ({
               },
             },
             {
+              label: "Save to Cloud (S3)",
+              category: DEFAULT_CATEGORIES.export,
+              predicate: true,
+              keywords: ["save", "cloud", "s3"],
+              perform: () => {
+                setSaveModalTarget("cloud");
+              },
+            },
+            {
               label: "Save to Google Drive",
               category: DEFAULT_CATEGORIES.export,
               predicate: true,
               keywords: ["save", "drive", "google", "backup", "cloud"],
               perform: () => {
-                handleSaveCurrentToDrive();
+                setSaveModalTarget("drive");
               },
             },
             {
@@ -2018,18 +2052,45 @@ const ExcalidrawWrapper = ({
         workspaces={workspaces}
         onClose={() => setIsMcpModalOpen(false)}
       />
+      <ShareCloudModal
+        isOpen={isShareModalOpen}
+        workspace={workspaces.find((w) => w.id === activeWorkspaceId)}
+        drawings={drawings}
+        activeDrawingId={activeDrawingId}
+        isCollabEnabled={isCollabAvailable}
+        onStartLiveCollab={onCollabDialogOpen}
+        onClose={() => setIsShareModalOpen(false)}
+      />
+      <SaveNameModal
+        target={saveModalTarget}
+        initialName={
+          drawings.find((d) => d.id === activeDrawingId)?.title ||
+          excalidrawAPI?.getName() ||
+          "Untitled"
+        }
+        onClose={() => setSaveModalTarget(null)}
+        onConfirm={handleConfirmSaveName}
+      />
     </div>
   );
 };
 
 const ExcalidrawApp = () => {
+  const shareParam = useMemo(
+    () => new URLSearchParams(window.location.search).get("share")?.trim() || "",
+    [],
+  );
+
   const [authStatus, setAuthStatus] = useState<
     "loading" | "unauthenticated" | "authenticated"
-  >("loading");
+  >(shareParam ? "authenticated" : "loading");
   const [user, setUser] = useState<CloudUser | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (shareParam) {
+      return;
+    }
     const params = new URLSearchParams(window.location.search);
     const err = params.get("auth_error");
     if (err) {
@@ -2045,6 +2106,20 @@ const ExcalidrawApp = () => {
     fetchMe()
       .then((me) => {
         if (me) {
+          try {
+            const pendingShare = localStorage.getItem(
+              PENDING_SHARE_STORAGE_KEY,
+            );
+            if (pendingShare) {
+              localStorage.removeItem(PENDING_SHARE_STORAGE_KEY);
+              window.location.replace(
+                `/?share=${encodeURIComponent(pendingShare)}`,
+              );
+              return;
+            }
+          } catch {
+            // ignore
+          }
           setUser(me);
           setAuthStatus("authenticated");
         } else {
@@ -2054,7 +2129,7 @@ const ExcalidrawApp = () => {
       .catch(() => {
         setAuthStatus("unauthenticated");
       });
-  }, []);
+  }, [shareParam]);
 
   const handleLogout = useCallback(async () => {
     try {
@@ -2071,6 +2146,16 @@ const ExcalidrawApp = () => {
       setAuthStatus("unauthenticated");
     }
   }, []);
+
+  if (shareParam) {
+    return (
+      <TopErrorBoundary>
+        <Provider store={appJotaiStore}>
+          <SharedViewer shareId={shareParam} />
+        </Provider>
+      </TopErrorBoundary>
+    );
+  }
 
   if (authStatus === "loading") {
     return (

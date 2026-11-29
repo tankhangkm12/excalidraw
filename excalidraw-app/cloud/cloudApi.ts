@@ -52,11 +52,22 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!resp.ok) {
-    const errBody = await resp.json().catch(() => ({}));
-    const err = new Error(
-      (errBody as { error?: string }).error || `HTTP ${resp.status}`,
-    ) as Error & { status?: number };
+    const errBody = (await resp.json().catch(() => ({}))) as {
+      error?: string;
+      needsAuth?: boolean;
+      forbidden?: boolean;
+      currentEmail?: string;
+    };
+    const err = new Error(errBody.error || `HTTP ${resp.status}`) as Error & {
+      status?: number;
+      needsAuth?: boolean;
+      forbidden?: boolean;
+      currentEmail?: string;
+    };
     err.status = resp.status;
+    err.needsAuth = errBody.needsAuth;
+    err.forbidden = errBody.forbidden;
+    err.currentEmail = errBody.currentEmail;
     throw err;
   }
   return resp.json() as Promise<T>;
@@ -285,5 +296,145 @@ export async function readGoogleDriveFile(
 ): Promise<{ id: string; name: string; content: string }> {
   return apiJson<{ id: string; name: string; content: string }>(
     `/api/drive/files/${encodeURIComponent(fileId)}`,
+  );
+}
+
+export type ShareScope = "drawing" | "workspace";
+export type ShareVisibility = "public" | "restricted";
+export type SharePermission = "view" | "edit";
+
+export interface CloudShareRecord {
+  id: string;
+  ownerUserId: string;
+  ownerName: string;
+  ownerEmail: string;
+  scope: ShareScope;
+  workspaceId: string;
+  workspaceName: string;
+  drawingId: string | null;
+  drawingTitle: string | null;
+  visibility: ShareVisibility;
+  permission: SharePermission;
+  allowedEmails: string[];
+  createdAt: string;
+  updatedAt: string;
+  shareUrl: string;
+}
+
+export interface PublicShareView {
+  id: string;
+  ownerName: string;
+  ownerEmail: string;
+  scope: ShareScope;
+  workspaceName: string;
+  drawingId: string | null;
+  drawingTitle: string | null;
+  visibility: ShareVisibility;
+  permission: SharePermission;
+  isOwner: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function listShares(): Promise<CloudShareRecord[]> {
+  const res = await apiJson<{ shares: CloudShareRecord[] }>("/api/shares");
+  return res.shares;
+}
+
+export async function createShare(input: {
+  scope: ShareScope;
+  workspaceId: string;
+  drawingId?: string | null;
+  visibility: ShareVisibility;
+  permission: SharePermission;
+  allowedEmails?: string[];
+}): Promise<CloudShareRecord> {
+  const res = await apiJson<{ share: CloudShareRecord }>("/api/shares", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return res.share;
+}
+
+export async function updateShare(
+  shareId: string,
+  patch: {
+    scope?: ShareScope;
+    drawingId?: string | null;
+    visibility?: ShareVisibility;
+    permission?: SharePermission;
+    allowedEmails?: string[];
+  },
+): Promise<CloudShareRecord> {
+  const res = await apiJson<{ share: CloudShareRecord }>(
+    `/api/shares/${encodeURIComponent(shareId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    },
+  );
+  return res.share;
+}
+
+export async function deleteShare(
+  shareId: string,
+): Promise<CloudShareRecord[]> {
+  const res = await apiJson<{ shares: CloudShareRecord[] }>(
+    `/api/shares/${encodeURIComponent(shareId)}`,
+    { method: "DELETE" },
+  );
+  return res.shares;
+}
+
+export async function fetchSharedView(
+  shareId: string,
+  drawingId?: string,
+): Promise<{
+  share: PublicShareView;
+  drawings: DrawingMeta[];
+  initialDrawing: CloudDrawingData | null;
+}> {
+  const qs = drawingId ? `?drawingId=${encodeURIComponent(drawingId)}` : "";
+  return apiJson(`/api/shared/${encodeURIComponent(shareId)}${qs}`);
+}
+
+export async function fetchSharedDrawing(
+  shareId: string,
+  drawingId: string,
+): Promise<CloudDrawingData> {
+  return apiJson<CloudDrawingData>(
+    `/api/shared/${encodeURIComponent(shareId)}/drawings/${encodeURIComponent(drawingId)}`,
+  );
+}
+
+export async function saveSharedDrawing(
+  shareId: string,
+  drawingId: string,
+  payload: {
+    title?: string;
+    elements: readonly any[];
+    appState?: Record<string, any>;
+    files?: Record<string, any>;
+  },
+): Promise<DrawingMeta> {
+  return apiJson<DrawingMeta>(
+    `/api/shared/${encodeURIComponent(shareId)}/drawings/${encodeURIComponent(drawingId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function createSharedDrawing(
+  shareId: string,
+  title: string,
+): Promise<DrawingMeta> {
+  return apiJson<DrawingMeta>(
+    `/api/shared/${encodeURIComponent(shareId)}/drawings`,
+    {
+      method: "POST",
+      body: JSON.stringify({ title }),
+    },
   );
 }
