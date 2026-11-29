@@ -263,6 +263,18 @@ export interface DriveFileMeta {
   webViewLink?: string;
 }
 
+export interface DrivePickerConfig {
+  connected: boolean;
+  pickerConfigured: boolean;
+  accessToken: string;
+  developerKey: string;
+  appId: string;
+}
+
+export async function getDrivePickerConfig(): Promise<DrivePickerConfig> {
+  return apiJson<DrivePickerConfig>("/api/drive/picker-config");
+}
+
 export async function listGoogleDriveFiles(): Promise<DriveFileMeta[]> {
   const res = await apiJson<{ files: DriveFileMeta[] }>("/api/drive/files");
   return res.files;

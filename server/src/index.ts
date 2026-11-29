@@ -396,6 +396,40 @@ async function main() {
   );
 
   app.get(
+    "/api/drive/picker-config",
+    requireAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const accessToken = await ensureValidDriveAccessToken(
+          config,
+          storage,
+          req.user!.id,
+        );
+        if (!accessToken) {
+          res.status(403).json({
+            connected: false,
+            needsDriveAuth: true,
+            error: "Google Drive is not connected yet.",
+          });
+          return;
+        }
+        const appId = config.googleClientId.split("-")[0] || "";
+        const developerKey = config.googlePickerApiKey || "";
+        res.json({
+          connected: true,
+          pickerConfigured: Boolean(developerKey && appId),
+          accessToken,
+          developerKey,
+          appId,
+        });
+      } catch (err) {
+        console.error("GET /api/drive/picker-config error:", err);
+        res.status(500).json({ error: "Failed to load Google Picker config" });
+      }
+    },
+  );
+
+  app.get(
     "/api/drive/files",
     requireAuth,
     async (req: AuthenticatedRequest, res) => {

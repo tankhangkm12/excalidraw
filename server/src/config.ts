@@ -6,6 +6,7 @@ export interface AppConfig {
   sessionSecret: string;
   googleClientId: string;
   googleClientSecret: string;
+  googlePickerApiKey: string;
   s3Endpoint: string;
   s3Region: string;
   s3Bucket: string;
@@ -29,6 +30,7 @@ export function loadConfig(): AppConfig {
     sessionSecret: sessionSecret || "dev-only-insecure-secret-change-me",
     googleClientId: process.env.GOOGLE_CLIENT_ID ?? "",
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
+    googlePickerApiKey: process.env.GOOGLE_PICKER_API_KEY ?? "",
     s3Endpoint: process.env.S3_ENDPOINT ?? "",
     s3Region: process.env.S3_REGION ?? "auto",
     s3Bucket: process.env.S3_BUCKET ?? "excalidraw-workspaces",

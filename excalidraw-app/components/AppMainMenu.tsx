@@ -19,25 +19,23 @@ export const AppMainMenu: React.FC<{
   refresh: () => void;
   user?: CloudUser;
   onOpenLoadModal?: () => void;
-  onSaveToDrive?: () => void;
   onOpenMcp?: () => void;
   onLogout?: () => void;
 }> = React.memo((props) => {
   return (
     <MainMenu>
-      <MainMenu.DefaultItems.LoadScene />
-      {props.onOpenLoadModal && (
-        <MainMenu.Item icon={LoadIcon} onSelect={() => props.onOpenLoadModal!()}>
-          Open from Cloud / Drive / Disk...
+      {props.onOpenLoadModal ? (
+        <MainMenu.Item
+          icon={LoadIcon}
+          shortcut="Ctrl+O"
+          onSelect={() => props.onOpenLoadModal!()}
+        >
+          Open
         </MainMenu.Item>
+      ) : (
+        <MainMenu.DefaultItems.LoadScene />
       )}
-      <MainMenu.DefaultItems.SaveToActiveFile />
       <MainMenu.DefaultItems.Export />
-      {props.onSaveToDrive && (
-        <MainMenu.Item icon={stackPushIcon} onSelect={() => props.onSaveToDrive!()}>
-          Save to Google Drive
-        </MainMenu.Item>
-      )}
       <MainMenu.DefaultItems.SaveAsImage />
       {props.isCollabEnabled && (
         <MainMenu.DefaultItems.LiveCollaborationTrigger

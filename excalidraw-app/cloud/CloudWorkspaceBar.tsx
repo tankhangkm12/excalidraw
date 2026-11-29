@@ -20,7 +20,6 @@ export interface CloudWorkspaceBarProps {
   onRenameDrawing: (drawingId: string, title: string) => void;
   onDeleteDrawing: (drawingId: string) => void;
   onManualSave: () => void;
-  onSaveToDrive: () => void;
   onOpenLoadModal: () => void;
   onOpenMcp: () => void;
   onLogout: () => void;
@@ -42,7 +41,6 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
   onRenameDrawing,
   onDeleteDrawing,
   onManualSave,
-  onSaveToDrive,
   onOpenLoadModal,
   onOpenMcp,
   onLogout,
@@ -203,24 +201,16 @@ export const CloudWorkspaceBar: React.FC<CloudWorkspaceBarProps> = ({
                     onOpenLoadModal();
                   }}
                 >
-                  Load...
+                  Open...
                 </button>
                 <button
                   type="button"
                   className="cloud-ws-save-now"
                   onClick={() => {
-                    setOpenMenu(null);
-                    onSaveToDrive();
+                    void onManualSave();
                   }}
                 >
-                  Save to Drive
-                </button>
-                <button
-                  type="button"
-                  className="cloud-ws-save-now"
-                  onClick={onManualSave}
-                >
-                  Save now
+                  Save
                 </button>
               </div>
             </div>

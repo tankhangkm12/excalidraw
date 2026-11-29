@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  getDrivePickerConfig,
   listDrawings,
   listGoogleDriveFiles,
   readGoogleDriveFile,
@@ -11,6 +12,71 @@ import { getCachedDrawingsList, setCachedDrawingsList } from "./cloudCache";
 import "./LoadDrawingModal.scss";
 
 export type LoadSourceTab = "cloud" | "drive" | "disk";
+
+let pickerApiPromise: Promise<void> | null = null;
+
+function ensureGooglePickerLoaded(): Promise<void> {
+  if (typeof window === "undefined") {
+    return Promise.reject(new Error("Browser window unavailable"));
+  }
+  const win = window as any;
+  if (win.google?.picker) {
+    return Promise.resolve();
+  }
+  if (!pickerApiPromise) {
+    pickerApiPromise = new Promise<void>((resolve, reject) => {
+      const finishLoad = () => {
+        if (!win.gapi) {
+          pickerApiPromise = null;
+          reject(new Error("Google API client failed to initialize."));
+          return;
+        }
+        win.gapi.load("picker", {
+          callback: () => resolve(),
+          onerror: () => {
+            pickerApiPromise = null;
+            reject(new Error("Failed to load Google Picker library."));
+          },
+          timeout: 8000,
+          ontimeout: () => {
+            pickerApiPromise = null;
+            reject(new Error("Timed out loading Google Picker."));
+          },
+        });
+      };
+
+      const existing = document.querySelector<HTMLScriptElement>(
+        'script[src="https://apis.google.com/js/api.js"]',
+      );
+      if (win.gapi) {
+        finishLoad();
+        return;
+      }
+      if (existing) {
+        existing.addEventListener("load", finishLoad, { once: true });
+        existing.addEventListener(
+          "error",
+          () => {
+            pickerApiPromise = null;
+            reject(new Error("Failed to load Google API script."));
+          },
+          { once: true },
+        );
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = "https://apis.google.com/js/api.js";
+      script.async = true;
+      script.onload = finishLoad;
+      script.onerror = () => {
+        pickerApiPromise = null;
+        reject(new Error("Failed to load Google API script."));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return pickerApiPromise;
+}
 
 export const LoadDrawingModal: React.FC<{
   isOpen: boolean;
@@ -43,6 +109,8 @@ export const LoadDrawingModal: React.FC<{
   const [driveFiles, setDriveFiles] = useState<DriveFileMeta[]>([]);
   const [driveNeedsAuth, setDriveNeedsAuth] = useState(false);
   const [loadingDrive, setLoadingDrive] = useState(false);
+  const [openingPicker, setOpeningPicker] = useState(false);
+  const [pickerConfigured, setPickerConfigured] = useState<boolean | null>(null);
   const [importAsNew, setImportAsNew] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -81,8 +149,14 @@ export const LoadDrawingModal: React.FC<{
     setError(null);
     setDriveNeedsAuth(false);
     try {
-      const files = await listGoogleDriveFiles();
+      const [files, pickerCfg] = await Promise.all([
+        listGoogleDriveFiles(),
+        getDrivePickerConfig().catch(() => null),
+      ]);
       setDriveFiles(files);
+      if (pickerCfg) {
+        setPickerConfigured(pickerCfg.pickerConfigured);
+      }
     } catch (err: any) {
       if (err?.status === 403) {
         setDriveNeedsAuth(true);
@@ -130,7 +204,7 @@ export const LoadDrawingModal: React.FC<{
     window.addEventListener("message", handler);
   };
 
-  const handleOpenDriveFile = async (file: DriveFileMeta) => {
+  const handleOpenDriveFile = async (file: { id: string }) => {
     setBusyId(file.id);
     setError(null);
     try {
@@ -142,6 +216,54 @@ export const LoadDrawingModal: React.FC<{
       setError(err.message || "Failed to load file from Google Drive");
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleOpenDrivePicker = async () => {
+    setOpeningPicker(true);
+    setError(null);
+    try {
+      const cfg = await getDrivePickerConfig();
+      setPickerConfigured(cfg.pickerConfigured);
+      if (!cfg.pickerConfigured) {
+        setError(
+          "Google Drive Picker needs GOOGLE_PICKER_API_KEY configured on the server. Use \"Open Google Drive ↗\" or select a saved drawing below.",
+        );
+        return;
+      }
+      await ensureGooglePickerLoaded();
+      const googleApi = (window as any).google;
+      const docsView = new googleApi.picker.DocsView(
+        googleApi.picker.ViewId.DOCS,
+      )
+        .setIncludeFolders(true)
+        .setSelectFolderEnabled(false);
+
+      const picker = new googleApi.picker.PickerBuilder()
+        .addView(docsView)
+        .setOAuthToken(cfg.accessToken)
+        .setDeveloperKey(cfg.developerKey)
+        .setAppId(cfg.appId)
+        .setOrigin(`${window.location.protocol}//${window.location.host}`)
+        .setCallback((data: any) => {
+          if (data?.action === googleApi.picker.Action.PICKED) {
+            const doc = data.docs?.[0];
+            if (doc?.id) {
+              void handleOpenDriveFile({ id: doc.id });
+            }
+          }
+        })
+        .build();
+
+      picker.setVisible(true);
+    } catch (err: any) {
+      if (err?.status === 403) {
+        setDriveNeedsAuth(true);
+      } else {
+        setError(err?.message || "Could not open Google Drive Picker");
+      }
+    } finally {
+      setOpeningPicker(false);
     }
   };
 
@@ -261,19 +383,52 @@ export const LoadDrawingModal: React.FC<{
             {driveNeedsAuth ? (
               <div className="load-modal-drive-connect">
                 <p>
-                  Connect your Google Drive to browse and load your saved{" "}
+                  Connect your Google Drive to pick and load your saved{" "}
                   <code>.excalidraw</code> files.
                 </p>
-                <button
-                  type="button"
-                  className="load-modal-primary"
-                  onClick={handleConnectDrive}
-                >
-                  Connect Google Drive
-                </button>
+                <div className="load-modal-drive-actions">
+                  <button
+                    type="button"
+                    className="load-modal-primary"
+                    onClick={handleConnectDrive}
+                  >
+                    Connect Google Drive
+                  </button>
+                  <a
+                    href="https://drive.google.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="load-modal-link-btn"
+                  >
+                    Open Google Drive ↗
+                  </a>
+                </div>
               </div>
             ) : (
               <>
+                <div className="load-modal-drive-bar">
+                  <button
+                    type="button"
+                    className="load-modal-action"
+                    disabled={openingPicker}
+                    onClick={handleOpenDrivePicker}
+                    title={
+                      pickerConfigured === false
+                        ? "Requires GOOGLE_PICKER_API_KEY on server"
+                        : "Browse Google Drive using Google Picker"
+                    }
+                  >
+                    {openingPicker ? "Opening Picker..." : "Pick from Google Drive"}
+                  </button>
+                  <a
+                    href="https://drive.google.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="load-modal-link-btn"
+                  >
+                    Open Google Drive ↗
+                  </a>
+                </div>
                 <div className="load-modal-toolbar">
                   <label className="load-modal-checkbox">
                     <input
@@ -311,14 +466,27 @@ export const LoadDrawingModal: React.FC<{
                               : "Google Drive"}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          className="load-modal-action"
-                          disabled={busyId === f.id}
-                          onClick={() => handleOpenDriveFile(f)}
-                        >
-                          {busyId === f.id ? "Loading..." : "Load"}
-                        </button>
+                        <div className="load-modal-row-actions">
+                          {f.webViewLink && (
+                            <a
+                              href={f.webViewLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="load-modal-row-link"
+                              title="Open in Google Drive"
+                            >
+                              Drive ↗
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            className="load-modal-action"
+                            disabled={busyId === f.id}
+                            onClick={() => handleOpenDriveFile(f)}
+                          >
+                            {busyId === f.id ? "Opening..." : "Open"}
+                          </button>
+                        </div>
                       </div>
                     ))
                   )}
