@@ -1,0 +1,197 @@
+export interface CloudUser {
+  id: string;
+  email: string;
+  name: string;
+  picture: string;
+}
+
+export interface WorkspaceMeta {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspacesIndex {
+  activeWorkspaceId: string;
+  workspaces: WorkspaceMeta[];
+}
+
+export interface DrawingMeta {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  elementCount: number;
+}
+
+export interface DrawingsIndex {
+  drawings: DrawingMeta[];
+}
+
+export interface CloudDrawingData {
+  meta: DrawingMeta;
+  scene: {
+    type: "excalidraw";
+    version: number;
+    elements: any[];
+    appState?: Record<string, any>;
+    fileIds?: string[];
+    updatedAt: string;
+  };
+  files: Record<string, any>;
+}
+
+async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    credentials: "include",
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!resp.ok) {
+    const errBody = await resp.json().catch(() => ({}));
+    const err = new Error(
+      (errBody as { error?: string }).error || `HTTP ${resp.status}`,
+    ) as Error & { status?: number };
+    err.status = resp.status;
+    throw err;
+  }
+  return resp.json() as Promise<T>;
+}
+
+export async function fetchMe(): Promise<CloudUser | null> {
+  const resp = await fetch("/api/auth/me", { credentials: "include" });
+  if (resp.status === 401) {
+    return null;
+  }
+  if (!resp.ok) {
+    throw new Error(`Auth check failed (${resp.status})`);
+  }
+  const data = (await resp.json()) as {
+    authenticated: boolean;
+    user?: CloudUser;
+  };
+  return data.authenticated && data.user ? data.user : null;
+}
+
+export async function logout(): Promise<void> {
+  await apiJson<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
+}
+
+export async function listWorkspaces(): Promise<WorkspacesIndex> {
+  return apiJson<WorkspacesIndex>("/api/workspaces");
+}
+
+export async function createWorkspace(
+  name: string,
+): Promise<{ index: WorkspacesIndex; workspace: WorkspaceMeta }> {
+  return apiJson<{ index: WorkspacesIndex; workspace: WorkspaceMeta }>(
+    "/api/workspaces",
+    {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    },
+  );
+}
+
+export async function updateWorkspace(
+  workspaceId: string,
+  patch: { name?: string; setActive?: boolean },
+): Promise<WorkspacesIndex> {
+  return apiJson<WorkspacesIndex>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    },
+  );
+}
+
+export async function deleteWorkspace(
+  workspaceId: string,
+): Promise<WorkspacesIndex> {
+  return apiJson<WorkspacesIndex>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export async function listDrawings(
+  workspaceId: string,
+): Promise<DrawingsIndex> {
+  return apiJson<DrawingsIndex>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/drawings`,
+  );
+}
+
+export async function createDrawing(
+  workspaceId: string,
+  title: string,
+): Promise<DrawingMeta> {
+  return apiJson<DrawingMeta>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/drawings`,
+    {
+      method: "POST",
+      body: JSON.stringify({ title }),
+    },
+  );
+}
+
+export async function getDrawing(
+  workspaceId: string,
+  drawingId: string,
+): Promise<CloudDrawingData> {
+  return apiJson<CloudDrawingData>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/drawings/${encodeURIComponent(drawingId)}`,
+  );
+}
+
+export async function saveDrawing(
+  workspaceId: string,
+  drawingId: string,
+  payload: {
+    title?: string;
+    elements: readonly any[];
+    appState?: Record<string, any>;
+    files?: Record<string, any>;
+  },
+): Promise<DrawingMeta> {
+  return apiJson<DrawingMeta>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/drawings/${encodeURIComponent(drawingId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function renameDrawing(
+  workspaceId: string,
+  drawingId: string,
+  title: string,
+): Promise<DrawingMeta> {
+  return apiJson<DrawingMeta>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/drawings/${encodeURIComponent(drawingId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    },
+  );
+}
+
+export async function deleteDrawing(
+  workspaceId: string,
+  drawingId: string,
+): Promise<DrawingsIndex> {
+  return apiJson<DrawingsIndex>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/drawings/${encodeURIComponent(drawingId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}

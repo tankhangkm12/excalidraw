@@ -41,9 +41,7 @@ import {
   GithubIcon,
   XBrandIcon,
   DiscordIcon,
-  ExcalLogo,
   usersIcon,
-  exportToPlus,
   share,
   youtubeIcon,
 } from "@excalidraw/excalidraw/components/icons";
@@ -89,11 +87,9 @@ import {
 } from "./app-jotai";
 import {
   FIREBASE_STORAGE_PREFIXES,
-  isExcalidrawPlusSignedUser,
   STORAGE_KEYS,
   SYNC_BROWSER_TABS_TIMEOUT,
 } from "./app_constants";
-import { APP_ROUTES } from "./app_routes";
 import Collab, {
   collabAPIAtom,
   isCollaboratingAtom,
@@ -103,10 +99,6 @@ import Collab, {
 import { AppFooter } from "./components/AppFooter";
 import { AppMainMenu } from "./components/AppMainMenu";
 import { AppWelcomeScreen } from "./components/AppWelcomeScreen";
-import {
-  ExportToExcalidrawPlus,
-  exportToExcalidrawPlus,
-} from "./components/ExportToExcalidrawPlus";
 import { TopErrorBoundary } from "./components/TopErrorBoundary";
 
 import {
@@ -143,12 +135,30 @@ import DebugCanvas, {
 } from "./components/DebugCanvas";
 import { useSimulatedCollaborators } from "./debugCollaborators";
 import { AIComponents } from "./components/AI";
-import { ExcalidrawPlusIframeExport } from "./ExcalidrawPlusIframeExport";
+import { CloudLoginScreen } from "./cloud/CloudLoginScreen";
+import {
+  CloudWorkspaceBar,
+  type SyncStatus,
+} from "./cloud/CloudWorkspaceBar";
+import {
+  createDrawing,
+  createWorkspace,
+  deleteDrawing,
+  deleteWorkspace,
+  fetchMe,
+  getDrawing,
+  listDrawings,
+  listWorkspaces,
+  logout,
+  renameDrawing,
+  saveDrawing,
+  updateWorkspace,
+  type CloudUser,
+  type DrawingMeta,
+  type WorkspaceMeta,
+} from "./cloud/cloudApi";
 
 import "./index.scss";
-
-import { ExcalidrawPlusPromoBanner } from "./components/ExcalidrawPlusPromoBanner";
-import { AppSidebar } from "./components/AppSidebar";
 
 import type { CollabAPI } from "./collab/Collab";
 
@@ -373,11 +383,38 @@ const initializeScene = async (opts: {
   return { scene: null, isExternalScene: false };
 };
 
-const ExcalidrawWrapper = () => {
+const CLOUD_SAVE_DEBOUNCE_MS = 1200;
+
+const ExcalidrawWrapper = ({
+  user,
+  onLogout,
+}: {
+  user: CloudUser;
+  onLogout: () => void;
+}) => {
   const excalidrawAPI = useExcalidrawAPI();
 
   const [errorMessage, setErrorMessage] = useState("");
   const isCollabDisabled = isRunningInIframe();
+
+  const [workspaces, setWorkspaces] = useState<WorkspaceMeta[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState("");
+  const [drawings, setDrawings] = useState<DrawingMeta[]>([]);
+  const [activeDrawingId, setActiveDrawingId] = useState("");
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>("idle");
+
+  const activeTargetRef = useRef<{
+    workspaceId: string;
+    drawingId: string;
+  }>({ workspaceId: "", drawingId: "" });
+  const savedFileIdsRef = useRef<Set<string>>(new Set());
+  const isSwitchingSceneRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const pendingPayloadRef = useRef<{
+    elements: readonly OrderedExcalidrawElement[];
+    appState: AppState;
+    files: BinaryFiles;
+  } | null>(null);
 
   const { editorTheme, appTheme, setAppTheme } = useHandleAppTheme();
 
@@ -558,12 +595,341 @@ const ExcalidrawWrapper = () => {
     [collabAPI, excalidrawAPI],
   );
 
+  const flushCloudSave = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const payload = pendingPayloadRef.current;
+    const { workspaceId, drawingId } = activeTargetRef.current;
+    if (!payload || !workspaceId || !drawingId || isSwitchingSceneRef.current) {
+      return;
+    }
+    pendingPayloadRef.current = null;
+
+    const unsavedFiles: Record<string, any> = {};
+    for (const [fileId, fileData] of Object.entries(payload.files)) {
+      if (!savedFileIdsRef.current.has(fileId)) {
+        unsavedFiles[fileId] = fileData;
+      }
+    }
+
+    setSyncStatus("saving");
+    try {
+      const updated = await saveDrawing(workspaceId, drawingId, {
+        elements: payload.elements,
+        appState: {
+          viewBackgroundColor: payload.appState.viewBackgroundColor,
+          gridSize: payload.appState.gridSize,
+          gridStep: payload.appState.gridStep,
+          gridModeEnabled: payload.appState.gridModeEnabled,
+          name: payload.appState.name,
+        },
+        files: Object.keys(unsavedFiles).length ? unsavedFiles : undefined,
+      });
+      for (const fileId of Object.keys(unsavedFiles)) {
+        savedFileIdsRef.current.add(fileId);
+      }
+      setDrawings((prev) =>
+        prev.map((d) => (d.id === updated.id ? updated : d)),
+      );
+      setSyncStatus("saved");
+    } catch (err) {
+      console.error("Cloud save failed:", err);
+      setSyncStatus("error");
+    }
+  }, []);
+
+  const scheduleCloudSave = useCallback(
+    (
+      elements: readonly OrderedExcalidrawElement[],
+      appState: AppState,
+      files: BinaryFiles,
+    ) => {
+      if (isSwitchingSceneRef.current || !activeTargetRef.current.drawingId) {
+        return;
+      }
+      pendingPayloadRef.current = { elements, appState, files };
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        flushCloudSave();
+      }, CLOUD_SAVE_DEBOUNCE_MS);
+    },
+    [flushCloudSave],
+  );
+
+  const openCloudDrawing = useCallback(
+    async (
+      workspaceId: string,
+      drawingId: string,
+      isInitialResolve = false,
+    ) => {
+      if (!excalidrawAPI) {
+        return;
+      }
+      isSwitchingSceneRef.current = true;
+      try {
+        const data = await getDrawing(workspaceId, drawingId);
+        activeTargetRef.current = { workspaceId, drawingId };
+        setActiveWorkspaceId(workspaceId);
+        setActiveDrawingId(drawingId);
+        try {
+          localStorage.setItem(
+            `exc_cloud_${user.id}_ws`,
+            workspaceId,
+          );
+          localStorage.setItem(
+            `exc_cloud_${user.id}_dwg_${workspaceId}`,
+            drawingId,
+          );
+        } catch {
+          // ignore storage errors
+        }
+
+        savedFileIdsRef.current = new Set(Object.keys(data.files || {}));
+        const restoredElements = restoreElements(
+          data.scene.elements as any,
+          null,
+          { repairBindings: true, deleteInvisibleElements: true },
+        );
+        const restoredAppState = restoreAppState(
+          {
+            ...(data.scene.appState || {}),
+            name: data.meta.title,
+          },
+          excalidrawAPI.getAppState(),
+        );
+        const filesList = Object.values(data.files || {});
+
+        if (isInitialResolve) {
+          initialStatePromiseRef.current.promise.resolve({
+            elements: restoredElements,
+            appState: restoredAppState,
+            files: data.files || {},
+          });
+          if (filesList.length) {
+            excalidrawAPI.addFiles(filesList as any);
+          }
+        } else {
+          excalidrawAPI.updateScene({
+            elements: restoredElements,
+            appState: restoredAppState,
+            captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+          });
+          if (filesList.length) {
+            excalidrawAPI.addFiles(filesList as any);
+          }
+        }
+        setSyncStatus("saved");
+      } finally {
+        isSwitchingSceneRef.current = false;
+      }
+    },
+    [excalidrawAPI, user.id],
+  );
+
+  const handleSelectWorkspace = useCallback(
+    async (workspaceId: string) => {
+      if (workspaceId === activeWorkspaceId) {
+        return;
+      }
+      await flushCloudSave();
+      await updateWorkspace(workspaceId, { setActive: true });
+      const dwgs = await listDrawings(workspaceId);
+      setDrawings(dwgs.drawings);
+      let targetDwgId = dwgs.drawings[0]?.id;
+      try {
+        const remembered = localStorage.getItem(
+          `exc_cloud_${user.id}_dwg_${workspaceId}`,
+        );
+        if (remembered && dwgs.drawings.some((d) => d.id === remembered)) {
+          targetDwgId = remembered;
+        }
+      } catch {
+        // ignore
+      }
+      if (targetDwgId) {
+        await openCloudDrawing(workspaceId, targetDwgId);
+      }
+    },
+    [activeWorkspaceId, flushCloudSave, openCloudDrawing, user.id],
+  );
+
+  const handleCreateWorkspace = useCallback(
+    async (name: string) => {
+      await flushCloudSave();
+      const { index, workspace } = await createWorkspace(name);
+      setWorkspaces(index.workspaces);
+      const dwgs = await listDrawings(workspace.id);
+      setDrawings(dwgs.drawings);
+      if (dwgs.drawings[0]) {
+        await openCloudDrawing(workspace.id, dwgs.drawings[0].id);
+      }
+    },
+    [flushCloudSave, openCloudDrawing],
+  );
+
+  const handleRenameWorkspace = useCallback(
+    async (workspaceId: string, name: string) => {
+      const index = await updateWorkspace(workspaceId, { name });
+      setWorkspaces(index.workspaces);
+    },
+    [],
+  );
+
+  const handleDeleteWorkspace = useCallback(
+    async (workspaceId: string) => {
+      await flushCloudSave();
+      const index = await deleteWorkspace(workspaceId);
+      setWorkspaces(index.workspaces);
+      if (workspaceId === activeWorkspaceId) {
+        const nextWsId = index.activeWorkspaceId || index.workspaces[0]?.id;
+        if (nextWsId) {
+          const dwgs = await listDrawings(nextWsId);
+          setDrawings(dwgs.drawings);
+          if (dwgs.drawings[0]) {
+            await openCloudDrawing(nextWsId, dwgs.drawings[0].id);
+          }
+        }
+      }
+    },
+    [activeWorkspaceId, flushCloudSave, openCloudDrawing],
+  );
+
+  const handleSelectDrawing = useCallback(
+    async (drawingId: string) => {
+      if (drawingId === activeDrawingId || !activeWorkspaceId) {
+        return;
+      }
+      await flushCloudSave();
+      await openCloudDrawing(activeWorkspaceId, drawingId);
+    },
+    [activeDrawingId, activeWorkspaceId, flushCloudSave, openCloudDrawing],
+  );
+
+  const handleCreateDrawing = useCallback(
+    async (title: string) => {
+      if (!activeWorkspaceId) {
+        return;
+      }
+      await flushCloudSave();
+      const created = await createDrawing(activeWorkspaceId, title);
+      setDrawings((prev) => [created, ...prev]);
+      await openCloudDrawing(activeWorkspaceId, created.id);
+    },
+    [activeWorkspaceId, flushCloudSave, openCloudDrawing],
+  );
+
+  const handleRenameDrawing = useCallback(
+    async (drawingId: string, title: string) => {
+      if (!activeWorkspaceId) {
+        return;
+      }
+      const updated = await renameDrawing(activeWorkspaceId, drawingId, title);
+      setDrawings((prev) =>
+        prev.map((d) => (d.id === updated.id ? updated : d)),
+      );
+      if (drawingId === activeDrawingId && excalidrawAPI) {
+        excalidrawAPI.updateScene({
+          appState: { name: updated.title },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+      }
+    },
+    [activeDrawingId, activeWorkspaceId, excalidrawAPI],
+  );
+
+  const handleDeleteDrawing = useCallback(
+    async (drawingId: string) => {
+      if (!activeWorkspaceId) {
+        return;
+      }
+      if (drawingId === activeDrawingId && saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        pendingPayloadRef.current = null;
+      }
+      const index = await deleteDrawing(activeWorkspaceId, drawingId);
+      setDrawings(index.drawings);
+      if (drawingId === activeDrawingId && index.drawings[0]) {
+        await openCloudDrawing(activeWorkspaceId, index.drawings[0].id);
+      }
+    },
+    [activeDrawingId, activeWorkspaceId, openCloudDrawing],
+  );
+
+  const handleManualSave = useCallback(() => {
+    if (!excalidrawAPI || !activeTargetRef.current.drawingId) {
+      return;
+    }
+    pendingPayloadRef.current = {
+      elements: excalidrawAPI.getSceneElementsIncludingDeleted(),
+      appState: excalidrawAPI.getAppState(),
+      files: excalidrawAPI.getFiles(),
+    };
+    flushCloudSave();
+  }, [excalidrawAPI, flushCloudSave]);
+
   useEffect(() => {
     if (!excalidrawAPI || (!isCollabDisabled && !collabAPI)) {
       return;
     }
 
     initializeScene({ collabAPI, excalidrawAPI }).then(async (data) => {
+      try {
+        const wsIndex = await listWorkspaces();
+        setWorkspaces(wsIndex.workspaces);
+        let targetWsId = wsIndex.activeWorkspaceId || wsIndex.workspaces[0]?.id;
+        try {
+          const rememberedWs = localStorage.getItem(`exc_cloud_${user.id}_ws`);
+          if (
+            rememberedWs &&
+            wsIndex.workspaces.some((w) => w.id === rememberedWs)
+          ) {
+            targetWsId = rememberedWs;
+          }
+        } catch {
+          // ignore
+        }
+
+        if (targetWsId) {
+          const dwgIndex = await listDrawings(targetWsId);
+          setDrawings(dwgIndex.drawings);
+          let targetDwgId = dwgIndex.drawings[0]?.id;
+          try {
+            const rememberedDwg = localStorage.getItem(
+              `exc_cloud_${user.id}_dwg_${targetWsId}`,
+            );
+            if (
+              rememberedDwg &&
+              dwgIndex.drawings.some((d) => d.id === rememberedDwg)
+            ) {
+              targetDwgId = rememberedDwg;
+            }
+          } catch {
+            // ignore
+          }
+
+          if (!data.isExternalScene && targetDwgId) {
+            await openCloudDrawing(targetWsId, targetDwgId, true);
+            return;
+          }
+          setActiveWorkspaceId(targetWsId);
+          if (targetDwgId) {
+            setActiveDrawingId(targetDwgId);
+            activeTargetRef.current = {
+              workspaceId: targetWsId,
+              drawingId: targetDwgId,
+            };
+          }
+        }
+      } catch (err) {
+        console.error("Failed to bootstrap cloud workspace:", err);
+        setSyncStatus("error");
+      }
+
       loadImages(data, /* isInitialLoad */ true);
       initialStatePromiseRef.current.promise.resolve(data.scene);
     });
@@ -663,11 +1029,13 @@ const ExcalidrawWrapper = () => {
 
     const onUnload = () => {
       LocalData.flushSave();
+      flushCloudSave();
     };
 
     const visibilityChange = (event: FocusEvent | Event) => {
       if (event.type === EVENT.BLUR || document.hidden) {
         LocalData.flushSave();
+        flushCloudSave();
       }
       if (
         event.type === EVENT.VISIBILITY_CHANGE ||
@@ -693,11 +1061,21 @@ const ExcalidrawWrapper = () => {
         false,
       );
     };
-  }, [isCollabDisabled, collabAPI, excalidrawAPI, setLangCode, loadImages]);
+  }, [
+    isCollabDisabled,
+    collabAPI,
+    excalidrawAPI,
+    setLangCode,
+    loadImages,
+    user.id,
+    openCloudDrawing,
+    flushCloudSave,
+  ]);
 
   useEffect(() => {
     const unloadHandler = (event: BeforeUnloadEvent) => {
       LocalData.flushSave();
+      flushCloudSave();
 
       if (
         excalidrawAPI &&
@@ -718,7 +1096,7 @@ const ExcalidrawWrapper = () => {
     return () => {
       window.removeEventListener(EVENT.BEFORE_UNLOAD, unloadHandler);
     };
-  }, [excalidrawAPI]);
+  }, [excalidrawAPI, flushCloudSave]);
 
   const onChange = (
     elements: readonly OrderedExcalidrawElement[],
@@ -727,6 +1105,8 @@ const ExcalidrawWrapper = () => {
   ) => {
     if (collabAPI?.isCollaborating()) {
       collabAPI.syncElements(elements);
+    } else {
+      scheduleCloudSave(elements, appState, files);
     }
 
     // this check is redundant, but since this is a hot path, it's best
@@ -915,45 +1295,6 @@ const ExcalidrawWrapper = () => {
     );
   }
 
-  const ExcalidrawPlusCommand = {
-    label: "Excalidraw+",
-    category: DEFAULT_CATEGORIES.links,
-    predicate: true,
-    icon: <div style={{ width: 14 }}>{ExcalLogo}</div>,
-    keywords: ["plus", "cloud", "server"],
-    perform: () => {
-      window.open(
-        `${
-          import.meta.env.VITE_APP_PLUS_LP
-        }/plus?utm_source=excalidraw&utm_medium=app&utm_content=command_palette`,
-        "_blank",
-      );
-    },
-  };
-  const ExcalidrawPlusAppCommand = {
-    label: "Sign up",
-    category: DEFAULT_CATEGORIES.links,
-    predicate: true,
-    icon: <div style={{ width: 14 }}>{ExcalLogo}</div>,
-    keywords: [
-      "excalidraw",
-      "plus",
-      "cloud",
-      "server",
-      "signin",
-      "login",
-      "signup",
-    ],
-    perform: () => {
-      window.open(
-        `${
-          import.meta.env.VITE_APP_PLUS_APP
-        }?utm_source=excalidraw&utm_medium=app&utm_content=command_palette`,
-        "_blank",
-      );
-    },
-  };
-
   return (
     <div
       style={{ height: "100%" }}
@@ -974,30 +1315,6 @@ const ExcalidrawWrapper = () => {
             toggleTheme: true,
             export: {
               onExportToBackend,
-              renderCustomUI: excalidrawAPI
-                ? (elements, appState, files) => {
-                    return (
-                      <ExportToExcalidrawPlus
-                        elements={elements}
-                        appState={appState}
-                        files={files}
-                        name={excalidrawAPI.getName()}
-                        onError={(error) => {
-                          excalidrawAPI?.updateScene({
-                            appState: {
-                              errorMessage: error.message,
-                            },
-                          });
-                        }}
-                        onSuccess={() => {
-                          excalidrawAPI.updateScene({
-                            appState: { openDialog: null },
-                          });
-                        }}
-                      />
-                    );
-                  }
-                : undefined,
             },
           },
         }}
@@ -1009,26 +1326,40 @@ const ExcalidrawWrapper = () => {
         theme={editorTheme}
         onThemeChange={setAppTheme}
         renderTopRightUI={(isMobile) => {
-          if (isMobile || !collabAPI || !isCollabAvailable) {
+          if (isMobile) {
             return null;
           }
 
           return (
             <div className="excalidraw-ui-top-right">
-              {excalidrawAPI?.getEditorInterface().formFactor === "desktop" && (
-                <ExcalidrawPlusPromoBanner
-                  isSignedIn={isExcalidrawPlusSignedUser}
+              <CloudWorkspaceBar
+                user={user}
+                workspaces={workspaces}
+                activeWorkspaceId={activeWorkspaceId}
+                drawings={drawings}
+                activeDrawingId={activeDrawingId}
+                syncStatus={syncStatus}
+                onSelectWorkspace={handleSelectWorkspace}
+                onCreateWorkspace={handleCreateWorkspace}
+                onRenameWorkspace={handleRenameWorkspace}
+                onDeleteWorkspace={handleDeleteWorkspace}
+                onSelectDrawing={handleSelectDrawing}
+                onCreateDrawing={handleCreateDrawing}
+                onRenameDrawing={handleRenameDrawing}
+                onDeleteDrawing={handleDeleteDrawing}
+                onManualSave={handleManualSave}
+                onLogout={onLogout}
+              />
+              {collabError.message && <CollabError collabError={collabError} />}
+              {collabAPI && isCollabAvailable && (
+                <LiveCollaborationTrigger
+                  isCollaborating={isCollaborating}
+                  onSelect={() =>
+                    setShareDialogState({ isOpen: true, type: "share" })
+                  }
+                  editorInterface={editorInterface}
                 />
               )}
-
-              {collabError.message && <CollabError collabError={collabError} />}
-              <LiveCollaborationTrigger
-                isCollaborating={isCollaborating}
-                onSelect={() =>
-                  setShareDialogState({ isOpen: true, type: "share" })
-                }
-                editorInterface={editorInterface}
-              />
             </div>
           );
         }}
@@ -1049,6 +1380,8 @@ const ExcalidrawWrapper = () => {
           isCollabEnabled={isCollabAvailable}
           theme={appTheme}
           refresh={() => forceRefresh((prev) => !prev)}
+          user={user}
+          onLogout={onLogout}
         />
         <AppWelcomeScreen
           onCollabDialogOpen={onCollabDialogOpen}
@@ -1057,22 +1390,6 @@ const ExcalidrawWrapper = () => {
         <OverwriteConfirmDialog>
           <OverwriteConfirmDialog.Actions.ExportToImage />
           <OverwriteConfirmDialog.Actions.SaveToDisk />
-          {excalidrawAPI && (
-            <OverwriteConfirmDialog.Action
-              title={t("overwriteConfirm.action.excalidrawPlus.title")}
-              actionLabel={t("overwriteConfirm.action.excalidrawPlus.button")}
-              onClick={() => {
-                exportToExcalidrawPlus(
-                  excalidrawAPI.getSceneElements(),
-                  excalidrawAPI.getAppState(),
-                  excalidrawAPI.getFiles(),
-                  excalidrawAPI.getName(),
-                );
-              }}
-            >
-              {t("overwriteConfirm.action.excalidrawPlus.description")}
-            </OverwriteConfirmDialog.Action>
-          )}
         </OverwriteConfirmDialog>
         <AppFooter onChange={() => excalidrawAPI?.refresh()} />
         {excalidrawAPI && <AIComponents excalidrawAPI={excalidrawAPI} />}
@@ -1115,8 +1432,6 @@ const ExcalidrawWrapper = () => {
             }
           }}
         />
-
-        <AppSidebar />
 
         {errorMessage && (
           <ErrorDialog onClose={() => setErrorMessage("")}>
@@ -1263,32 +1578,6 @@ const ExcalidrawWrapper = () => {
                 );
               },
             },
-            ...(isExcalidrawPlusSignedUser
-              ? [
-                  {
-                    ...ExcalidrawPlusAppCommand,
-                    label: "Sign in / Go to Excalidraw+",
-                  },
-                ]
-              : [ExcalidrawPlusCommand, ExcalidrawPlusAppCommand]),
-
-            {
-              label: t("overwriteConfirm.action.excalidrawPlus.button"),
-              category: DEFAULT_CATEGORIES.export,
-              icon: exportToPlus,
-              predicate: true,
-              keywords: ["plus", "export", "save", "backup"],
-              perform: () => {
-                if (excalidrawAPI) {
-                  exportToExcalidrawPlus(
-                    excalidrawAPI.getSceneElements(),
-                    excalidrawAPI.getAppState(),
-                    excalidrawAPI.getFiles(),
-                    excalidrawAPI.getName(),
-                  );
-                }
-              },
-            },
             {
               label: t("labels.installPWA"),
               category: DEFAULT_CATEGORIES.app,
@@ -1319,17 +1608,80 @@ const ExcalidrawWrapper = () => {
 };
 
 const ExcalidrawApp = () => {
-  const isCloudExportWindow =
-    window.location.pathname === APP_ROUTES.excalidrawPlusExport;
-  if (isCloudExportWindow) {
-    return <ExcalidrawPlusIframeExport />;
+  const [authStatus, setAuthStatus] = useState<
+    "loading" | "unauthenticated" | "authenticated"
+  >("loading");
+  const [user, setUser] = useState<CloudUser | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const err = params.get("auth_error");
+    if (err) {
+      setAuthError(err);
+      params.delete("auth_error");
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${
+        nextSearch ? `?${nextSearch}` : ""
+      }${window.location.hash}`;
+      window.history.replaceState({}, "", nextUrl);
+    }
+
+    fetchMe()
+      .then((me) => {
+        if (me) {
+          setUser(me);
+          setAuthStatus("authenticated");
+        } else {
+          setAuthStatus("unauthenticated");
+        }
+      })
+      .catch(() => {
+        setAuthStatus("unauthenticated");
+      });
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await logout();
+    } finally {
+      try {
+        localStorage.removeItem(STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS);
+        localStorage.removeItem(STORAGE_KEYS.LOCAL_STORAGE_APP_STATE);
+      } catch {
+        // ignore
+      }
+      setUser(null);
+      setAuthStatus("unauthenticated");
+    }
+  }, []);
+
+  if (authStatus === "loading") {
+    return (
+      <div
+        style={{
+          height: "100%",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          fontFamily: "Assistant, system-ui, sans-serif",
+          opacity: 0.75,
+        }}
+      >
+        Loading Excalidraw Cloud...
+      </div>
+    );
+  }
+
+  if (authStatus !== "authenticated" || !user) {
+    return <CloudLoginScreen authError={authError} />;
   }
 
   return (
     <TopErrorBoundary>
       <Provider store={appJotaiStore}>
         <ExcalidrawAPIProvider>
-          <ExcalidrawWrapper />
+          <ExcalidrawWrapper user={user} onLogout={handleLogout} />
         </ExcalidrawAPIProvider>
       </Provider>
     </TopErrorBoundary>

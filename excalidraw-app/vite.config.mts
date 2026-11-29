@@ -318,6 +318,7 @@ export default defineConfig(({ mode }) => {
               (route) => new RegExp(`^${route}(\\?|$)`),
             ),
           ],
+          navigateFallbackDenylist: [/^\/api\//],
           // don't precache fonts, locales and separate chunks
           globIgnores: [
             "404.html",
